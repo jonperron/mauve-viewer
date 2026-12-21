@@ -33,7 +33,7 @@ See the [File Formats](doc/file-formats.md) guide for all supported formats and 
 
 ## Installation
 
-Requires [Node.js](https://nodejs.org/) 24 or later.
+Requires [Node.js](https://nodejs.org/) 24, or 26 and later (Node 25 is not supported).
 
 ```bash
 git clone https://github.com/jonperron/mauve-viewer.git
