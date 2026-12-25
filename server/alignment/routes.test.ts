@@ -186,11 +186,11 @@ describe('POST /api/align input validation', () => {
     ['seedWeight above 21', { seedWeight: 22 }, seedError],
     ['non-integer seedWeight', { seedWeight: 11.5 }, seedError],
     ['string seedWeight', { seedWeight: '15' }, seedError],
-    ['negative minLcbWeight', { minLcbWeight: -1 }, 'params.minLcbWeight: must be a non-negative integer'],
-    ['string minLcbWeight', { minLcbWeight: '1; rm -rf /' }, 'params.minLcbWeight: must be a non-negative integer'],
-    ['non-integer islandSize', { islandSize: 1.5 }, 'params.islandSize: must be a non-negative integer'],
-    ['string backboneSize', { backboneSize: '50' }, 'params.backboneSize: must be a non-negative integer'],
-    ['null maxBackboneGap', { maxBackboneGap: null }, 'params.maxBackboneGap: must be a non-negative integer'],
+    ['negative minLcbWeight', { minLcbWeight: -1 }, 'params.minLcbWeight: must be an integer between 0 and 2147483647'],
+    ['string minLcbWeight', { minLcbWeight: '1; rm -rf /' }, 'params.minLcbWeight: must be an integer between 0 and 2147483647'],
+    ['non-integer islandSize', { islandSize: 1.5 }, 'params.islandSize: must be an integer between 0 and 2147483647'],
+    ['string backboneSize', { backboneSize: '50' }, 'params.backboneSize: must be an integer between 0 and 2147483647'],
+    ['null maxBackboneGap', { maxBackboneGap: null }, 'params.maxBackboneGap: must be an integer between 0 and 2147483647'],
     ['string collinear', { collinear: 'true' }, 'params.collinear: must be a boolean'],
     ['numeric fullAlignment', { fullAlignment: 1 }, 'params.fullAlignment: must be a boolean'],
     ['string extendLcbs', { extendLcbs: 'no' }, 'params.extendLcbs: must be a boolean'],
@@ -204,6 +204,7 @@ describe('POST /api/align input validation', () => {
     ['string seedFamilies', { seedFamilies: 'yes' }, 'params.seedFamilies: must be a boolean'],
     ['null iterativeRefinement', { iterativeRefinement: null }, 'params.iterativeRefinement: must be a boolean'],
     ['numeric sumOfPairsScoring', { sumOfPairsScoring: 0 }, 'params.sumOfPairsScoring: must be a boolean'],
+    ['minLcbWeight above int32', { minLcbWeight: 2147483648 }, 'params.minLcbWeight: must be an integer between 0 and 2147483647'],
   ])('rejects progressiveMauve with %s', async (_label, override, error) => {
     const response = await post({ sequences, params: { ...progressiveParams, ...override } });
     expect(response.statusCode).toBe(400);
@@ -213,6 +214,7 @@ describe('POST /api/align input validation', () => {
   it.each([
     ['mauveAligner', mauveAlignerParams],
     ['progressiveMauve', { ...progressiveParams, seedWeight: 3, minLcbWeight: 0 }],
+    ['progressiveMauve at the upper bounds', { ...progressiveParams, seedWeight: 21, minLcbWeight: 2147483647 }],
   ])('accepts a valid %s request', async (_label, params) => {
     const submit = vi.spyOn(jobManager, 'submit').mockResolvedValue('job-ok');
     const response = await post({ sequences, params });

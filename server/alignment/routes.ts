@@ -7,6 +7,8 @@ const VALID_FORMATS = ['fasta', 'genbank', 'embl', 'raw'];
 /** Seed weight bounds of the legacy AlignFrame seed length slider (3–21). */
 const MIN_SEED_WEIGHT = 3;
 const MAX_SEED_WEIGHT = 21;
+/** Largest value the C++ aligners can parse into an int; larger values reach argv as e.g. `1e+300`. */
+const MAX_INT32 = 2147483647;
 const NUMERIC_PARAMS = ['minLcbWeight', 'islandSize', 'backboneSize', 'maxBackboneGap'] as const;
 const BOOLEAN_PARAMS = [
   'collinear', 'fullAlignment', 'extendLcbs',
@@ -44,8 +46,8 @@ function validateParams(params: Readonly<Record<string, unknown>>): string | nul
   }
   for (const key of NUMERIC_PARAMS) {
     const value = params[key];
-    if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value >= 0)) {
-      return `params.${key}: must be a non-negative integer`;
+    if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INT32)) {
+      return `params.${key}: must be an integer between 0 and ${MAX_INT32}`;
     }
   }
   for (const key of BOOLEAN_PARAMS) {
