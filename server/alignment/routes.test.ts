@@ -102,7 +102,7 @@ describe('POST /api/align', () => {
           { name: 'a.fasta', content: '>a\nATCG', format: 'fasta' },
           { name: 'b.fasta', content: '>b\nGCTA', format: 'fasta' },
         ],
-        params: { algorithm: 'progressiveMauve' },
+        params: { algorithm: 'progressiveMauve', seedWeight: 'auto' },
       },
     });
 
