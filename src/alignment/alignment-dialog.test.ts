@@ -597,4 +597,26 @@ describe('createAlignmentDialog', () => {
     const formatSelect = container.querySelector('.align-seq-format') as HTMLSelectElement;
     expect(formatSelect.value).toBe('fasta');
   });
+
+  it('blocks confirm and shows an error when a sequence exceeds the size cap', () => {
+    const onConfirm = vi.fn();
+    const big: LoadedSequence = { name: 'big.fasta', content: 'A'.repeat(50 * 1024 * 1024 + 1), format: 'fasta' };
+    createAlignmentDialog(container, [makeFastaSequence('a.fasta'), big], onConfirm);
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.querySelector('.align-error-msg')?.textContent).toBe('File too large: maximum 50 MB per sequence');
+  });
+
+  it('blocks confirm when more than 8 sequences are loaded', () => {
+    const onConfirm = vi.fn();
+    const nine = Array.from({ length: 9 }, (_, i) => makeFastaSequence(`g${i}.fasta`));
+    createAlignmentDialog(container, nine, onConfirm);
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.querySelector('.align-error-msg')?.textContent).toBe('Too many sequences: maximum 8');
+  });
 });

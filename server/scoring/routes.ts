@@ -2,11 +2,15 @@ import type { FastifyInstance } from 'fastify';
 import type { ScoringJobManager } from './job-manager.js';
 import type { ScoringRequest } from './types.js';
 import { QueueFullError } from '../job-limits.js';
+import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
 
 /** Maximum allowed sequence content size in bytes (50 MB) */
 const MAX_SEQUENCE_BYTES = 50 * 1024 * 1024;
+
+/** Reference + assembly */
+const BODY_LIMIT = submitBodyLimit(MAX_SEQUENCE_BYTES, 2);
 
 function validateSequenceInput(
   seq: unknown,
@@ -48,7 +52,7 @@ export function registerScoringRoutes(
   jobManager: ScoringJobManager,
 ): void {
   /** POST /api/score — Submit a new assembly scoring job */
-  app.post<{ Body: ScoringRequest }>('/api/score', async (request, reply) => {
+  app.post<{ Body: ScoringRequest }>('/api/score', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {

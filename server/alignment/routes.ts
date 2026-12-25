@@ -2,6 +2,18 @@ import type { FastifyInstance } from 'fastify';
 import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
 import { QueueFullError } from '../job-limits.js';
+import { submitBodyLimit } from '../body-limit.js';
+
+/** Maximum allowed sequence content size in bytes (50 MB, same as scoring) */
+const MAX_SEQUENCE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Maximum number of sequences per job. Legacy Mauve has no limit, but the whole
+ * body is buffered as one string and must stay well under V8's ~512 MiB string cap.
+ */
+const MAX_SEQUENCES = 8;
+
+const BODY_LIMIT = submitBodyLimit(MAX_SEQUENCE_BYTES, MAX_SEQUENCES);
 
 const VALID_FORMATS = ['fasta', 'genbank', 'embl', 'raw'];
 /** Seed weight bounds of the legacy AlignFrame seed length slider (3–21). */
@@ -63,11 +75,15 @@ export function registerAlignmentRoutes(
   jobManager: JobManager,
 ): void {
   /** POST /api/align — Submit a new alignment job */
-  app.post<{ Body: AlignmentRequest }>('/api/align', async (request, reply) => {
+  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const body = request.body;
 
     if (!body?.sequences || !Array.isArray(body.sequences) || body.sequences.length < 2) {
       return reply.status(400).send({ error: 'At least two sequences are required' });
+    }
+
+    if (body.sequences.length > MAX_SEQUENCES) {
+      return reply.status(400).send({ error: `At most ${MAX_SEQUENCES} sequences are allowed` });
     }
 
     if (!body.params?.algorithm) {
@@ -89,6 +105,13 @@ export function registerAlignmentRoutes(
     const paramsError = validateParams({ ...body.params });
     if (paramsError) {
       return reply.status(400).send({ error: paramsError });
+    }
+
+    const oversized = body.sequences.findIndex(
+      (seq) => typeof seq.content === 'string' && Buffer.byteLength(seq.content, 'utf-8') > MAX_SEQUENCE_BYTES,
+    );
+    if (oversized !== -1) {
+      return reply.status(400).send({ error: `sequences[${oversized}]: content exceeds maximum allowed size` });
     }
 
     let jobId: string;

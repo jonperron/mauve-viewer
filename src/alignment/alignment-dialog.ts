@@ -5,6 +5,7 @@ import type {
   MauveAlignerParams,
   ProgressiveMauveParams,
 } from './types.ts';
+import { FILE_TOO_LARGE_MESSAGE, MAX_SEQUENCE_MB, MAX_SEQUENCES } from './api-client.ts';
 
 /** Sequence format choices supported by the alignment API */
 type SequenceFormat = AlignmentSequenceInput['format'];
@@ -110,6 +111,7 @@ export function createAlignmentDialog(
           <input type="file" class="align-seq-file-input" multiple accept=".fasta,.fa,.fna,.fas,.gbk,.gb,.genbank,.embl" />
         </div>
         <p class="align-seq-count"><span class="align-seq-count-value">${sequences.length}</span> sequence(s) loaded</p>
+        <p class="align-error-msg" role="alert" aria-live="assertive" style="display:none;color:var(--color-error,#c00)"></p>
       </fieldset>
 
       <fieldset class="align-fieldset">
@@ -380,8 +382,19 @@ export function createAlignmentDialog(
     destroy();
   }
 
+  function sizeError(): string | undefined {
+    if (sequences.length > MAX_SEQUENCES) return `Too many sequences: maximum ${MAX_SEQUENCES}`;
+    const tooLarge = sequences.some((s) => new Blob([s.content]).size > MAX_SEQUENCE_MB * 1024 * 1024);
+    return tooLarge ? FILE_TOO_LARGE_MESSAGE : undefined;
+  }
+
   function handleConfirm(): void {
     if (sequences.length < 2) return;
+    const error = sizeError();
+    const errorMsg = dialog.querySelector('.align-error-msg') as HTMLParagraphElement;
+    errorMsg.textContent = error ?? '';
+    errorMsg.style.display = error ? '' : 'none';
+    if (error) return;
     const result: AlignmentDialogResult = {
       sequences: buildSequenceInputs(),
       params: buildParams(),

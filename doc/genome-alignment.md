@@ -8,7 +8,8 @@ Genome alignment requires a server deployment with native Mauve binaries.
 
 - The server must expose alignment endpoints.
 - The host running the server must provide mauveAligner and progressiveMauve binaries.
-- You need at least 2 input sequences.
+- You need 2 to 8 input sequences.
+- Each sequence file can be at most 50 MB. A typical bacterial genome is about 5 MB as FASTA and 10–15 MB as GenBank.
 
 Supported sequence formats in the alignment dialog:
 
@@ -80,6 +81,8 @@ If you cancel:
 | At least two sequences are required | Fewer than 2 sequences were submitted | Add one or more sequences |
 | Invalid algorithm | Unsupported algorithm value | Use progressiveMauve or mauveAligner |
 | Invalid sequence format | Unsupported format value | Switch format to fasta, genbank, embl, or raw |
+| File too large: maximum 50 MB per sequence | A sequence file is larger than 50 MB | Split the file or remove sequences you do not need |
+| Too many sequences: maximum 8 | More than 8 sequences were added | Remove sequences until 8 or fewer remain |
 | Result not available | Job is still running, failed, or cancelled | If running, wait for completion. If failed, adjust parameters or inputs and resubmit. If cancelled, submit again. |
 
 ## Related Guides

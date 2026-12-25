@@ -165,6 +165,21 @@ The system SHALL use `--skip-refinement` and `--weight=200` as default alignment
 - **WHEN** user runs ScoreAssembly without custom alignment arguments
 - **THEN** system aligns using --skip-refinement and --weight=200 for fast, adequate alignment
 
+### Requirement: Scoring request size limits
+`POST /api/score` SHALL accept at most 50 MB (52,428,800 bytes, UTF-8) of `content` per sequence (reference and assembly). Its request body limit SHALL be derived from that cap as `ceil(2 × 50 MiB × 1.1) + 1 MiB` (111 MiB). The scoring API client SHALL raise "File too large: maximum 50 MB per sequence" on HTTP 413 or an over-cap HTTP 400.
+
+#### Scenario: Body above the default limit within the cap
+- **WHEN** a client sends POST /api/score with a body larger than 1 MiB whose sequences are each within 50 MB
+- **THEN** the server SHALL return HTTP 201
+
+#### Scenario: Sequence over the per-sequence cap
+- **WHEN** the reference or assembly content exceeds 50 MB
+- **THEN** the server SHALL return HTTP 400 with error "<reference|assembly>: content exceeds maximum allowed size"
+
+#### Scenario: Body over the route limit
+- **WHEN** a client sends POST /api/score with a body larger than 111 MiB
+- **THEN** the server SHALL return HTTP 413
+
 ### Requirement: Scoring report UI
 The system SHALL display all computed assembly quality metrics in a modal dialog with five tabbed sections, and SHALL allow the user to export the full report as a tab-delimited text file.
 

@@ -11,6 +11,17 @@ import type {
   ReorderResult,
 } from './types.ts';
 
+/** Per-sequence cap; mirrors MAX_SEQUENCE_BYTES in server/contig-reorder/routes.ts — keep in sync. */
+export const MAX_SEQUENCE_MB = 10;
+
+export const FILE_TOO_LARGE_MESSAGE = `File too large: maximum ${MAX_SEQUENCE_MB} MB per sequence`;
+
+/** Maps a 413 or an over-cap 400 to a clear size message. */
+function submitErrorMessage(status: number, body: unknown, fallback: string): string {
+  const message = extractErrorMessage(body, fallback);
+  return status === 413 || message.endsWith('content exceeds maximum allowed size') ? FILE_TOO_LARGE_MESSAGE : message;
+}
+
 function extractErrorMessage(body: unknown, fallback: string): string {
   if (typeof body === 'object' && body !== null && 'error' in body) {
     const err = (body as { readonly error: unknown }).error;
@@ -36,7 +47,7 @@ export async function submitReorder(
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => ({}));
     throw new Error(
-      extractErrorMessage(body, `Reorder submission failed (${response.status})`),
+      submitErrorMessage(response.status, body, `Reorder submission failed (${response.status})`),
     );
   }
   const data: unknown = await response.json();

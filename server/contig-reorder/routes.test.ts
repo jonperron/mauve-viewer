@@ -219,3 +219,43 @@ describe('GET /api/reorder/:jobId/result', () => {
     });
   });
 });
+
+describe('POST /api/reorder — size limits', () => {
+  const MiB = 1024 * 1024;
+
+  it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('big-reorder');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/reorder',
+      payload: { ...validBody, reference: { ...validBody.reference, content: 'A'.repeat(2 * MiB) } },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a sequence over the 10 MB per-sequence cap', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/reorder',
+      payload: { ...validBody, draft: { ...validBody.draft, content: 'A'.repeat(10 * MiB + 1) } },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'draft: content exceeds maximum allowed size' });
+  });
+
+  it('returns 413 when the body exceeds 2 × 10 MB + 10% + 1 MiB', async () => {
+    const big = 'A'.repeat(12 * MiB);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/reorder',
+      payload: {
+        reference: { ...validBody.reference, content: big },
+        draft: { ...validBody.draft, content: big },
+      },
+    });
+
+    expect(response.statusCode).toBe(413);
+  });
+});

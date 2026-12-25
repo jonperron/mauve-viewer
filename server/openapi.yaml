@@ -49,8 +49,9 @@ paths:
       tags: [alignment]
       summary: Submit alignment job
       description: >
-        Submits a new genome alignment job. Requires at least two input sequences
-        and a valid algorithm selection. The job is queued and processed
+        Submits a new genome alignment job. Requires two to eight input sequences
+        (each at most 50 MB) and a valid algorithm selection. The request body
+        may be up to 441 MiB (8 × 50 MiB plus 10% for JSON escaping, plus 1 MiB). The job is queued and processed
         asynchronously. Returns the assigned job ID.
       operationId: submitAlignment
       requestBody:
@@ -114,6 +115,16 @@ paths:
                   summary: Boolean parameter not a boolean
                   value:
                     error: "params.collinear: must be a boolean"
+                tooManySequences:
+                  summary: More than eight sequences
+                  value:
+                    error: At most 8 sequences are allowed
+                sequenceTooLarge:
+                  summary: Sequence content over 50 MB
+                  value:
+                    error: "sequences[1]: content exceeds maximum allowed size"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
 
@@ -236,6 +247,8 @@ paths:
         Submits a new Mauve Contig Mover (MCM) job. Requires a reference genome
         and a draft genome in FASTA or GenBank format. The job runs iteratively
         until convergence or the configured maximum number of iterations.
+        Each sequence may be at most 10 MB; the request body may be up to
+        23 MiB (2 × 10 MiB plus 10% for JSON escaping, plus 1 MiB).
       operationId: submitReorder
       requestBody:
         required: true
@@ -273,6 +286,12 @@ paths:
                   summary: Non-numeric maxIterations
                   value:
                     error: maxIterations must be a number
+                sequenceTooLarge:
+                  summary: Sequence content over 10 MB
+                  value:
+                    error: "draft: content exceeds maximum allowed size"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
 
@@ -361,7 +380,9 @@ paths:
         draft assembly in FASTA or GenBank format. The server aligns the two
         sequences using progressiveMauve with fast scoring defaults
         (--skip-refinement --weight=200) and returns the XMFA alignment for
-        client-side metric computation.
+        client-side metric computation. Each sequence may be at most 50 MB; the
+        request body may be up to 111 MiB (2 × 50 MiB plus 10% for JSON
+        escaping, plus 1 MiB).
       operationId: submitScore
       requestBody:
         required: true
@@ -399,6 +420,12 @@ paths:
                   summary: Non-positive weight value
                   value:
                     error: "options.weight: must be a positive number"
+                sequenceTooLarge:
+                  summary: Sequence content over 50 MB
+                  value:
+                    error: "assembly: content exceeds maximum allowed size"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
 
@@ -489,6 +516,20 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
           example:
             error: "Server is busy: too many queued jobs, try again later"
+    PayloadTooLarge:
+      description: >
+        Request body exceeds the route's body limit. Other API routes keep
+        Fastify's default limit of 1 MiB.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            statusCode: 413
+            code: FST_ERR_CTP_BODY_TOO_LARGE
+            error: Payload Too Large
+            message: Request body is too large
+
   parameters:
     jobId:
       name: jobId
@@ -531,7 +572,7 @@ components:
           example: genome1.fasta
         content:
           type: string
-          description: Full text content of the sequence file.
+          description: Full text content of the sequence file (max 50 MB).
           example: ">genome1\nATCGATCGATCG"
         format:
           type: string
@@ -657,8 +698,9 @@ components:
       properties:
         sequences:
           type: array
-          description: Input genome sequences. At least two are required.
+          description: Input genome sequences. Between two and eight are required.
           minItems: 2
+          maxItems: 8
           items:
             $ref: "#/components/schemas/AlignmentSequenceInput"
         params:

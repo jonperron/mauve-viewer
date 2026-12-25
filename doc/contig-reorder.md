@@ -22,6 +22,8 @@ The goal is to arrange the draft contigs in the most likely order given the refe
 
 Exactly two files are required: one reference and one draft. Providing more than two files or omitting either is an error.
 
+Each file can be at most 10 MB. If a file is larger, the dialog shows an error and does not start the job.
+
 ## How to Run
 
 1. Load any alignment in the viewer (or open the viewer directly).

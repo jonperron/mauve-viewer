@@ -250,3 +250,40 @@ describe('GET /api/score/:jobId/result', () => {
     expect(response.json()).toEqual(mockResult);
   });
 });
+
+describe('POST /api/score — size limits', () => {
+  const MiB = 1024 * 1024;
+
+  it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('big-score');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      payload: { ...validBody, reference: { ...validBody.reference, content: 'A'.repeat(2 * MiB) } },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a sequence over the 50 MB per-sequence cap', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      payload: { ...validBody, assembly: { ...validBody.assembly, content: 'A'.repeat(50 * MiB + 1) } },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'assembly: content exceeds maximum allowed size' });
+  });
+
+  it('returns 413 when the body exceeds 2 × 50 MB + 10% + 1 MiB', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      headers: { 'content-type': 'application/json', 'content-length': String(111 * MiB + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(413);
+  });
+});

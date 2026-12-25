@@ -2,11 +2,15 @@ import type { FastifyInstance } from 'fastify';
 import type { ReorderJobManager } from './job-manager.js';
 import type { ReorderRequest } from './types.js';
 import { QueueFullError } from '../job-limits.js';
+import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
 
 /** Maximum allowed sequence content size in bytes (10 MB) */
 const MAX_SEQUENCE_BYTES = 10 * 1024 * 1024;
+
+/** Reference + draft */
+const BODY_LIMIT = submitBodyLimit(MAX_SEQUENCE_BYTES, 2);
 
 function validateSequenceInput(
   seq: unknown,
@@ -36,7 +40,7 @@ export function registerReorderRoutes(
   jobManager: ReorderJobManager,
 ): void {
   /** POST /api/reorder — Submit a new contig reordering job */
-  app.post<{ Body: ReorderRequest }>('/api/reorder', async (request, reply) => {
+  app.post<{ Body: ReorderRequest }>('/api/reorder', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {

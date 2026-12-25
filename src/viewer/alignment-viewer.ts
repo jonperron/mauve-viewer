@@ -62,6 +62,7 @@ import {
   submitAlignment,
   getAlignmentResult,
 } from '../alignment/index.ts';
+import { FILE_TOO_LARGE_MESSAGE } from '../alignment/api-client.ts';
 import { createSummaryExportDialog } from './toolbar/options/summary-export-dialog.ts';
 import { createLcbWeightSlider } from './lcb-weight-slider.ts';
 import type { LcbWeightSliderHandle } from './lcb-weight-slider.ts';
@@ -578,7 +579,9 @@ export function renderAlignment(
         try {
           const created = await submitAlignment(config, { sequences: result.sequences, params: result.params });
           jobId = created.jobId;
-        } catch {
+        } catch (err) {
+          // The dialog is already closed; only the size error is actionable for the user
+          if (err instanceof Error && err.message === FILE_TOO_LARGE_MESSAGE) window.alert(err.message);
           return;
         }
         activeDialogHandle = createAlignmentProgress(container, config, jobId, {

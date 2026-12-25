@@ -338,3 +338,69 @@ describe('GET /api/align/:jobId/progress (WebSocket)', () => {
     expect(response.statusCode).toBeLessThan(500);
   });
 });
+
+describe('POST /api/align — size limits', () => {
+  const MiB = 1024 * 1024;
+  const params = { algorithm: 'progressiveMauve' };
+  const seq = (content: string) => ({ name: 's.fasta', content, format: 'fasta' });
+
+  it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('big-job');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: [seq('A'.repeat(2 * MiB)), seq('>b\nGCTA')], params },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a sequence over the 50 MB per-sequence cap', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: [seq('>a\nATCG'), seq('A'.repeat(50 * MiB + 1))], params },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'sequences[1]: content exceeds maximum allowed size' });
+  });
+
+  it('rejects more than 8 sequences', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: Array.from({ length: 9 }, () => seq('>a\nATCG')), params },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'At most 8 sequences are allowed' });
+  });
+
+  it('returns 413 when the body exceeds 8 × 50 MB + 10% + 1 MiB', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json', 'content-length': String(441 * MiB + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(413);
+  });
+
+  it('keeps the 1 MiB default limit on other routes', async () => {
+    const other = Fastify({ logger: false });
+    registerAlignmentRoutes(other, jobManager);
+    other.post('/other', async () => ({ ok: true }));
+    await other.ready();
+
+    const response = await other.inject({
+      method: 'POST',
+      url: '/other',
+      payload: { data: 'A'.repeat(MiB) },
+    });
+    await other.close();
+
+    expect(response.statusCode).toBe(413);
+  });
+});
