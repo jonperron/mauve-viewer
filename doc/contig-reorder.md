@@ -69,3 +69,11 @@ Each contig in the result belongs to one of three categories:
 | Conflicted | Contig aligns to multiple non-adjacent reference regions; manual inspection required |
 
 Unaligned contigs (no match to the reference) are appended at the end in their original input order.
+
+## Common Errors
+
+| Symptom | Typical Cause | What to Do |
+|---|---|---|
+| File too large: maximum 10 MB per sequence | The reference or draft file is larger than 10 MB | Use a smaller file |
+| Server is busy: too many queued jobs, try again later | The server's job queue is full | Wait for running jobs to finish, then click Start again |
+| Failed to submit the reordering job. Check that the server is available. | The server could not be reached | Check that the server is running, then try again |

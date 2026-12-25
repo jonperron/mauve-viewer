@@ -285,6 +285,7 @@ describe('POST /api/score — size limits', () => {
     });
 
     expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
   });
 
   it('answers 429 before reading the body when the queue is full', async () => {
@@ -299,6 +300,17 @@ describe('POST /api/score — size limits', () => {
     });
 
     expect(response.statusCode).toBe(429);
+    expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/score — job creation failure', () => {
+  it('answers 500 without exposing server paths', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new Error("ENOSPC: no space left on device, write '/tmp/jobs/x/seq'"));
+    const response = await app.inject({ method: 'POST', url: '/api/score', payload: validBody });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: 'Failed to create job' });
   });
 });

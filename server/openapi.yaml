@@ -131,6 +131,8 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
+        "500":
+          $ref: "#/components/responses/JobCreationFailed"
 
   /api/align/{jobId}/status:
     get:
@@ -298,6 +300,8 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
+        "500":
+          $ref: "#/components/responses/JobCreationFailed"
 
   /api/reorder/{jobId}/status:
     get:
@@ -432,6 +436,8 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "429":
           $ref: "#/components/responses/QueueFull"
+        "500":
+          $ref: "#/components/responses/JobCreationFailed"
 
   /api/score/{jobId}/status:
     get:
@@ -521,6 +527,17 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
           example:
             error: "Server is busy: too many queued jobs, try again later"
+    JobCreationFailed:
+      description: >
+        The server could not create the job, for example because writing the
+        sequence files to disk failed. No job is created; details are logged
+        on the server only.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: Failed to create job
     PayloadTooLarge:
       description: >
         Request body exceeds the route's body limit. Other API routes keep

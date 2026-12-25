@@ -7,6 +7,7 @@ Assembly Scoring evaluates the quality of a draft genome assembly by comparing i
 - Exactly two genomes: a complete reference and a draft assembly
 - Reference genome: FASTA or GenBank format
 - Draft assembly: FASTA or GenBank format
+- When scoring runs on the server, each genome file can be at most 50 MB
 
 ## Scoring Report
 

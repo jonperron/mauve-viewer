@@ -313,7 +313,8 @@ export function createReorderDialog(
       scheduleNextPoll(jobId);
     } catch (err) {
       showPhase('input');
-      showInputError(err instanceof Error && err.message === FILE_TOO_LARGE_MESSAGE
+      // Server answers (size, queue full, validation) carry a message; TypeError means fetch itself failed
+      showInputError(err instanceof Error && !(err instanceof TypeError)
         ? err.message
         : 'Failed to submit the reordering job. Check that the server is available.');
       startBtn.disabled = false;

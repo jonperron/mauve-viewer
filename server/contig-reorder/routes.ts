@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ReorderJobManager } from './job-manager.js';
 import type { ReorderRequest } from './types.js';
-import { QueueFullError, rejectWhenFull } from '../job-limits.js';
+import { QueueFullError, submitSlotHooks } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
@@ -39,8 +39,10 @@ export function registerReorderRoutes(
   app: FastifyInstance,
   jobManager: ReorderJobManager,
 ): void {
+  const slots = submitSlotHooks(jobManager);
+
   /** POST /api/reorder — Submit a new contig reordering job */
-  app.post<{ Body: ReorderRequest }>('/api/reorder', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
+  app.post<{ Body: ReorderRequest }>('/api/reorder', { bodyLimit: BODY_LIMIT, ...slots.hooks }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {
@@ -66,12 +68,14 @@ export function registerReorderRoutes(
 
     let jobId: string;
     try {
-      jobId = await jobManager.submit(body);
+      jobId = await jobManager.submit(body, slots.reservationFor(request));
     } catch (err) {
       if (err instanceof QueueFullError) {
         return reply.status(429).send({ error: err.message });
       }
-      throw err;
+      // Write errors carry server paths; log them, answer generically
+      request.log.error(err);
+      return reply.status(500).send({ error: 'Failed to create job' });
     }
     return reply.status(201).send({ jobId, status: 'queued' });
   });

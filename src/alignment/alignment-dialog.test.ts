@@ -659,4 +659,43 @@ describe('createAlignmentDialog', () => {
 
     expect(errorMsg.style.display).toBe('none');
   });
+
+  it('locks submit and the sequence list while the submission is pending', async () => {
+    let reject!: (err: Error) => void;
+    const onConfirm = vi.fn(() => new Promise<void>((_, r) => { reject = r; }));
+    createAlignmentDialog(container, [...twoSequences(), makeFastaSequence('g3.fasta')], onConfirm);
+    const btn = container.querySelector('.align-submit-btn') as HTMLButtonElement;
+
+    btn.click();
+    (container.querySelector('.align-seq-remove') as HTMLButtonElement).click();
+    btn.click();
+
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(btn.disabled).toBe(true);
+    expect(container.querySelectorAll('.align-seq-item')).toHaveLength(3);
+    expect((container.querySelector('.align-seq-file-input') as HTMLInputElement).disabled).toBe(true);
+
+    reject(new Error('boom'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(btn.disabled).toBe(false);
+    expect((container.querySelector('.align-seq-remove') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('aborts the signal and shows no error when cancelled during a pending submission', async () => {
+    let reject!: (err: Error) => void;
+    let signal!: AbortSignal;
+    createAlignmentDialog(container, twoSequences(), (_result, s) => {
+      signal = s;
+      return new Promise<void>((_, r) => { reject = r; });
+    });
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+    (container.querySelector('.export-cancel-btn') as HTMLButtonElement).click();
+
+    expect(signal.aborted).toBe(true);
+    expect(container.querySelector('dialog')).toBeNull();
+    reject(new Error('aborted'));
+    await new Promise((r) => setTimeout(r, 0));
+  });
 });

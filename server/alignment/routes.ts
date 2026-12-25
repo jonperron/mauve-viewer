@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
-import { QueueFullError, rejectWhenFull } from '../job-limits.js';
+import { QueueFullError, submitSlotHooks } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
 /** Maximum allowed sequence content size in bytes (50 MiB, same as scoring) */
@@ -75,8 +75,10 @@ export function registerAlignmentRoutes(
   app: FastifyInstance,
   jobManager: JobManager,
 ): void {
+  const slots = submitSlotHooks(jobManager);
+
   /** POST /api/align — Submit a new alignment job */
-  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
+  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT, ...slots.hooks }, async (request, reply) => {
     const body = request.body;
 
     if (!body?.sequences || !Array.isArray(body.sequences) || body.sequences.length < 2) {
@@ -117,12 +119,14 @@ export function registerAlignmentRoutes(
 
     let jobId: string;
     try {
-      jobId = await jobManager.submit(body);
+      jobId = await jobManager.submit(body, slots.reservationFor(request));
     } catch (err) {
       if (err instanceof QueueFullError) {
         return reply.status(429).send({ error: err.message });
       }
-      throw err;
+      // Write errors carry server paths; log them, answer generically
+      request.log.error(err);
+      return reply.status(500).send({ error: 'Failed to create job' });
     }
     return reply.status(201).send({ jobId, status: 'queued' });
   });

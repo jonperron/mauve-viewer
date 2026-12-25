@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ScoringJobManager } from './job-manager.js';
 import type { ScoringRequest } from './types.js';
-import { QueueFullError, rejectWhenFull } from '../job-limits.js';
+import { QueueFullError, submitSlotHooks } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
@@ -51,8 +51,10 @@ export function registerScoringRoutes(
   app: FastifyInstance,
   jobManager: ScoringJobManager,
 ): void {
+  const slots = submitSlotHooks(jobManager);
+
   /** POST /api/score — Submit a new assembly scoring job */
-  app.post<{ Body: ScoringRequest }>('/api/score', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
+  app.post<{ Body: ScoringRequest }>('/api/score', { bodyLimit: BODY_LIMIT, ...slots.hooks }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {
@@ -76,12 +78,14 @@ export function registerScoringRoutes(
 
     let jobId: string;
     try {
-      jobId = await jobManager.submit(body);
+      jobId = await jobManager.submit(body, slots.reservationFor(request));
     } catch (err) {
       if (err instanceof QueueFullError) {
         return reply.status(429).send({ error: err.message });
       }
-      throw err;
+      // Write errors carry server paths; log them, answer generically
+      request.log.error(err);
+      return reply.status(500).send({ error: 'Failed to create job' });
     }
     return reply.status(201).send({ jobId, status: 'queued' });
   });

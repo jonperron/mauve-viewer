@@ -276,6 +276,29 @@ describe('createReorderDialog', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('shows the busy message when the server answers 429', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ error: 'Server is busy: too many queued jobs, try again later' }),
+    } as Response);
+
+    const container = createContainer();
+    createReorderDialog(container);
+    const refInput = container.querySelector('.reorder-ref-input') as HTMLInputElement;
+    const draftInput = container.querySelector('.reorder-draft-input') as HTMLInputElement;
+    Object.defineProperty(refInput, 'files', { value: [makeFile('ref.fasta', '>ref\nATCG')] });
+    refInput.dispatchEvent(new Event('change'));
+    Object.defineProperty(draftInput, 'files', { value: [makeFile('draft.fasta', '>draft\nGCTA')] });
+    draftInput.dispatchEvent(new Event('change'));
+
+    (container.querySelector('.reorder-start-btn') as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const errorMsg = container.querySelector('.reorder-phase-input .reorder-error-msg') as HTMLParagraphElement;
+    expect(errorMsg.textContent).toBe('Server is busy: too many queued jobs, try again later');
+  });
+
   it('shows the file-too-large message when the server answers 413', async () => {
     vi.mocked(fetch).mockResolvedValue({ ok: false, status: 413, json: async () => ({}) } as Response);
 

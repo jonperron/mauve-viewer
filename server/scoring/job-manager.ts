@@ -21,7 +21,10 @@ import { buildScoringCommand } from './command-builder.js';
 import {
   DEFAULT_JOB_TIMEOUT_MS,
   DEFAULT_MAX_QUEUED,
+  InFlightSubmissions,
   QueueFullError,
+  settleAll,
+  type Reservation,
   TIMEOUT_ERROR,
   killWithGrace,
 } from '../job-limits.js';
@@ -90,8 +93,8 @@ export class ScoringJobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions writing their job dir; counted so concurrent bursts cannot overshoot maxQueued. */
-  private pendingSubmits = 0;
+  /** Reserved slots not yet a queued or running job (uploads in progress, dir being written). */
+  private readonly inFlight = new InFlightSubmissions();
 
   constructor(config: ScoringJobManagerConfig) {
     this.config = config;
@@ -101,33 +104,48 @@ export class ScoringJobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  /** True when submit() would throw QueueFullError; lets routes reject before reading the body. */
+  /** True when no slot is free: running + queued + reserved has reached maxConcurrent + maxQueued. */
   isFull(): boolean {
-    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
+    const occupied = this.runningCount + this.queue.length + this.inFlight.size;
     return occupied >= this.config.maxConcurrent + this.maxQueued;
   }
 
-  async submit(request: ScoringRequest): Promise<string> {
-    if (this.isFull()) {
+  /** Reserves a slot for a submission whose body is still arriving; undefined when full. */
+  reserve(): Reservation | undefined {
+    return this.isFull() ? undefined : this.inFlight.acquire();
+  }
+
+  /**
+   * Creates a job. Pass the reservation taken by reserve() for this request, or
+   * none to reserve here; either way it is released once the job is queued or
+   * running, or when submit() fails.
+   */
+  async submit(request: ScoringRequest, reservation?: Reservation): Promise<string> {
+    const slot = reservation ?? this.reserve();
+    if (!slot) {
       throw new QueueFullError();
     }
+    try {
+      return await this.createJob(request);
+    } finally {
+      slot.release();
+    }
+  }
 
+  private async createJob(request: ScoringRequest): Promise<string> {
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
     const refPath = join(jobDir, `ref_${sanitizeFilename(request.reference.name)}`);
     const asmPath = join(jobDir, `asm_${sanitizeFilename(request.assembly.name)}`);
-    this.pendingSubmits++;
     try {
       await this.io.mkdir(jobDir, { recursive: true });
-      await Promise.all([
+      await settleAll([
         this.io.writeFile(refPath, request.reference.content, 'utf-8'),
         this.io.writeFile(asmPath, request.assembly.content, 'utf-8'),
       ]);
     } catch (err) {
       await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
       throw err;
-    } finally {
-      this.pendingSubmits--;
     }
 
     const job: Job = {
@@ -142,7 +160,8 @@ export class ScoringJobManager {
     this.jobs.set(jobId, job);
 
     if (this.runningCount < this.config.maxConcurrent) {
-      await this.startJob(job);
+      // startJob resolves when the process exits; do not hold the request until then
+      void this.startJob(job);
     } else {
       this.queue.push(jobId);
     }

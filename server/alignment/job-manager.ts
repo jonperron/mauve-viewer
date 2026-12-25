@@ -18,7 +18,10 @@ import { buildCommand } from './command-builder.js';
 import {
   DEFAULT_JOB_TIMEOUT_MS,
   DEFAULT_MAX_QUEUED,
+  InFlightSubmissions,
   QueueFullError,
+  settleAll,
+  type Reservation,
   TIMEOUT_ERROR,
   killWithGrace,
 } from '../job-limits.js';
@@ -76,8 +79,8 @@ export class JobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions writing their job dir; counted so concurrent bursts cannot overshoot maxQueued. */
-  private pendingSubmits = 0;
+  /** Reserved slots not yet a queued or running job (uploads in progress, dir being written). */
+  private readonly inFlight = new InFlightSubmissions();
 
   constructor(config: JobManagerConfig) {
     this.config = config;
@@ -87,33 +90,48 @@ export class JobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  /** True when submit() would throw QueueFullError; lets routes reject before reading the body. */
+  /** True when no slot is free: running + queued + reserved has reached maxConcurrent + maxQueued. */
   isFull(): boolean {
-    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
+    const occupied = this.runningCount + this.queue.length + this.inFlight.size;
     return occupied >= this.config.maxConcurrent + this.maxQueued;
   }
 
-  async submit(request: AlignmentRequest): Promise<string> {
-    if (this.isFull()) {
+  /** Reserves a slot for a submission whose body is still arriving; undefined when full. */
+  reserve(): Reservation | undefined {
+    return this.isFull() ? undefined : this.inFlight.acquire();
+  }
+
+  /**
+   * Creates a job. Pass the reservation taken by reserve() for this request, or
+   * none to reserve here; either way it is released once the job is queued or
+   * running, or when submit() fails.
+   */
+  async submit(request: AlignmentRequest, reservation?: Reservation): Promise<string> {
+    const slot = reservation ?? this.reserve();
+    if (!slot) {
       throw new QueueFullError();
     }
+    try {
+      return await this.createJob(request);
+    } finally {
+      slot.release();
+    }
+  }
 
+  private async createJob(request: AlignmentRequest): Promise<string> {
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
     const sequencePaths = request.sequences.map((seq, i) =>
       join(jobDir, `seq_${i}_${sanitizeFilename(seq.name)}`),
     );
-    this.pendingSubmits++;
     try {
       await this.io.mkdir(jobDir, { recursive: true });
-      await Promise.all(
+      await settleAll(
         request.sequences.map((seq, i) => this.io.writeFile(sequencePaths[i]!, seq.content, 'utf-8')),
       );
     } catch (err) {
       await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
       throw err;
-    } finally {
-      this.pendingSubmits--;
     }
 
     const job: Job = {

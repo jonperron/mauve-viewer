@@ -523,9 +523,9 @@ describe('JobManager limits', () => {
 });
 
 describe('JobManager — sequence files written at submit', () => {
-  function queueOnlyManager(): JobManager {
+  function queueOnlyManager(maxQueued = 1): JobManager {
     // maxConcurrent 0 keeps every job queued, so no process is spawned
-    return new JobManager({ binaryDir: '/usr/local/bin', workDir: '/tmp/mauve-test-jobs', maxConcurrent: 0, maxQueued: 1, cleanupDelayMs: -1, io });
+    return new JobManager({ binaryDir: '/usr/local/bin', workDir: '/tmp/mauve-test-jobs', maxConcurrent: 0, maxQueued, cleanupDelayMs: -1, io });
   }
 
   it('writes the files at submit and keeps no sequence content on the job', async () => {
@@ -557,5 +557,43 @@ describe('JobManager — sequence files written at submit', () => {
     await queued.submit(validRequest);
     expect(queued.isFull()).toBe(true);
     await expect(queued.submit(validRequest)).rejects.toBeInstanceOf(QueueFullError);
+  });
+
+  it('consumes a passed reservation instead of counting the job twice', async () => {
+    const queued = queueOnlyManager(2);
+    const reservation = queued.reserve()!;
+    await queued.submit(validRequest, reservation);
+
+    // one queued job out of two slots; a still-held reservation would make it full
+    expect(queued.isFull()).toBe(false);
+    reservation.release(); // already released by submit: must not free a second slot
+    expect(queued.reserve()).toBeDefined();
+    expect(queued.isFull()).toBe(true);
+  });
+
+  it('releases the reservation when writing fails', async () => {
+    const queued = queueOnlyManager();
+    vi.mocked(io.writeFile).mockRejectedValueOnce(new Error('disk full'));
+    const reservation = queued.reserve()!;
+
+    await expect(queued.submit(validRequest, reservation)).rejects.toThrow('disk full');
+    expect(queued.isFull()).toBe(false);
+  });
+
+  it('removes the job dir only after every write has settled', async () => {
+    const queued = queueOnlyManager();
+    let finishSlowWrite!: () => void;
+    vi.mocked(io.writeFile)
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishSlowWrite = resolve; }));
+
+    const submitted = queued.submit(validRequest);
+    await vi.waitFor(() => expect(finishSlowWrite).toBeDefined());
+    await Promise.resolve();
+    expect(io.rm).not.toHaveBeenCalled();
+
+    finishSlowWrite();
+    await expect(submitted).rejects.toThrow('disk full');
+    expect(io.rm).toHaveBeenCalledTimes(1);
   });
 });

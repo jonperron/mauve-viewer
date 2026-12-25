@@ -5,6 +5,8 @@ import { registerAlignmentRoutes, registerAlignmentWebSocket } from './routes.js
 import { JobManager } from './job-manager.js';
 import { buildApp } from '../app.js';
 import { tmpdir } from 'node:os';
+import { request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { QueueFullError } from '../job-limits.js';
 
 let app: FastifyInstance;
@@ -400,6 +402,7 @@ describe('POST /api/align — size limits', () => {
     });
 
     expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
   });
 
   it('answers 429 before reading the body when the queue is full', async () => {
@@ -435,5 +438,91 @@ describe('POST /api/align — size limits', () => {
     await built.close();
 
     expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+  });
+});
+
+describe('POST /api/align — slot reservation', () => {
+
+  async function waitFor(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 200 && !check(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(check()).toBe(true);
+  }
+
+  async function appWith(maxConcurrent: number, maxQueued: number) {
+    const manager = new JobManager({ binaryDir: '/nonexistent', workDir: '/tmp/mauve-test-jobs', maxConcurrent, maxQueued });
+    const server = Fastify({ logger: false });
+    registerAlignmentRoutes(server, manager);
+    await server.ready();
+    return { server, manager };
+  }
+
+  it('answers 429 to the 23rd request on 2 + 20 while 22 are still uploading, and releases on abort', async () => {
+    const { server, manager } = await appWith(2, 20);
+    await server.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = server.server.address() as AddressInfo;
+
+    const uploads = Array.from({ length: 22 }, () => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/align',
+        headers: { 'content-type': 'application/json', 'content-length': '100000' },
+      });
+      req.on('error', () => undefined);
+      req.write('{"sequences":');
+      return req;
+    });
+
+    try {
+      await waitFor(() => manager.isFull());
+
+      const response = await server.inject({ method: 'POST', url: '/api/align', payload: {} });
+      expect(response.statusCode).toBe(429);
+      expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
+
+      for (const req of uploads) req.destroy();
+      await waitFor(() => !manager.isFull() && manager.reserve() !== undefined);
+    } finally {
+      for (const req of uploads) req.destroy();
+      await server.close();
+    }
+  });
+
+  it('releases the reservation after a 400 validation error', async () => {
+    const { server, manager } = await appWith(0, 1);
+    const response = await server.inject({ method: 'POST', url: '/api/align', payload: { sequences: [] } });
+    await server.close();
+
+    expect(response.statusCode).toBe(400);
+    expect(manager.isFull()).toBe(false);
+  });
+
+  it('releases the reservation after a 413', async () => {
+    const { server, manager } = await appWith(0, 1);
+    const response = await server.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
+      payload: '{}',
+    });
+    await server.close();
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+    expect(manager.isFull()).toBe(false);
+  });
+});
+
+describe('POST /api/align — job creation failure', () => {
+  it('answers 500 without exposing server paths', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new Error("ENOSPC: no space left on device, write '/tmp/jobs/x/seq'"));
+    const response = await app.inject({ method: 'POST', url: '/api/align', payload: { sequences: [{ name: 'a.fasta', content: '>a\nA', format: 'fasta' }, { name: 'b.fasta', content: '>b\nC', format: 'fasta' }], params: { algorithm: 'progressiveMauve' } } });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: 'Failed to create job' });
   });
 });

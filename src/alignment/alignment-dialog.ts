@@ -90,13 +90,14 @@ function escapeHtml(text: string): string {
  * and sequence input with drag-and-drop support.
  *
  * Calls `onConfirm` with the chosen sequences and parameters. If it returns a
- * promise, the dialog stays open until it settles: it closes on success and
- * shows the rejection message inline on failure.
+ * promise, the dialog stays open and locked until it settles: it closes on
+ * success and shows the rejection message inline on failure. The signal is
+ * aborted when the dialog is destroyed (cancel, Escape, backdrop click).
  */
 export function createAlignmentDialog(
   container: HTMLElement,
   loadedSequences: readonly LoadedSequence[],
-  onConfirm: (result: AlignmentDialogResult) => Promise<void> | void,
+  onConfirm: (result: AlignmentDialogResult, signal: AbortSignal) => Promise<void> | void,
 ): AlignmentDialogHandle {
   const dialog = document.createElement('dialog');
   dialog.className = 'alignment-dialog';
@@ -231,8 +232,22 @@ export function createAlignmentDialog(
   const submitBtn = dialog.querySelector('.align-submit-btn') as HTMLButtonElement;
   const errorMsg = dialog.querySelector('.align-error-msg') as HTMLParagraphElement;
 
+  const abortController = new AbortController();
+  /** True while onConfirm's promise is pending; locks submit and the sequence list. */
+  let submitting = false;
+
   function updateSubmitState(): void {
-    submitBtn.disabled = sequences.length < 2;
+    submitBtn.disabled = submitting || sequences.length < 2;
+  }
+
+  function setSubmitting(value: boolean): void {
+    submitting = value;
+    fileInput.disabled = value;
+    dropZone.setAttribute('aria-disabled', String(value));
+    for (const btn of seqList.querySelectorAll<HTMLButtonElement>('.align-seq-remove')) {
+      btn.disabled = value;
+    }
+    updateSubmitState();
   }
 
   function showError(message: string | undefined): void {
@@ -275,6 +290,7 @@ export function createAlignmentDialog(
           };
         }),
       );
+      if (submitting) return;
       sequences = [...sequences, ...newSequences];
       updateSequenceList();
     } catch {
@@ -330,13 +346,13 @@ export function createAlignmentDialog(
   defaultSeedCheckbox.addEventListener('change', updateSeedWeightField);
 
   dropZone.addEventListener('click', (e) => {
-    if (e.target !== fileInput) {
+    if (e.target !== fileInput && !submitting) {
       fileInput.click();
     }
   });
 
   dropZone.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+    if ((e.key === 'Enter' || e.key === ' ') && !submitting) {
       e.preventDefault();
       fileInput.click();
     }
@@ -354,7 +370,7 @@ export function createAlignmentDialog(
   dropZone.addEventListener('drop', (e) => {
     e.preventDefault();
     dropZone.classList.remove('align-drop-active');
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0 && !submitting) {
       void addFiles(e.dataTransfer.files);
     }
   });
@@ -368,7 +384,7 @@ export function createAlignmentDialog(
 
   seqList.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
-    if (target.classList.contains('align-seq-remove')) {
+    if (target.classList.contains('align-seq-remove') && !submitting) {
       const index = parseInt(target.dataset.index ?? '', 10);
       if (!Number.isNaN(index) && index >= 0 && index < sequences.length) {
         sequences = [...sequences.slice(0, index), ...sequences.slice(index + 1)];
@@ -404,7 +420,7 @@ export function createAlignmentDialog(
   }
 
   function handleConfirm(): void {
-    if (sequences.length < 2) return;
+    if (submitting || sequences.length < 2) return;
     const error = sizeError();
     showError(error);
     if (error) return;
@@ -412,15 +428,16 @@ export function createAlignmentDialog(
       sequences: buildSequenceInputs(),
       params: buildParams(),
     };
-    const pending = onConfirm(result);
+    const pending = onConfirm(result, abortController.signal);
     if (!pending) {
       destroy();
       return;
     }
-    submitBtn.disabled = true;
+    setSubmitting(true);
     pending.then(destroy, (err: unknown) => {
+      setSubmitting(false);
+      if (abortController.signal.aborted) return;
       showError(err instanceof Error ? err.message : 'Alignment submission failed');
-      updateSubmitState();
     });
   }
 
@@ -442,6 +459,7 @@ export function createAlignmentDialog(
   updateSubmitState();
 
   function destroy(): void {
+    abortController.abort();
     if (dialog.open) {
       dialog.close();
     }

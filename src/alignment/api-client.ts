@@ -39,11 +39,13 @@ function extractErrorMessage(body: unknown, fallback: string): string {
 export async function submitAlignment(
   config: AlignmentClientConfig,
   request: AlignmentRequest,
+  signal?: AbortSignal,
 ): Promise<AlignmentJobCreated> {
   const response = await fetch(`${config.baseUrl}/api/align`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => ({}));
