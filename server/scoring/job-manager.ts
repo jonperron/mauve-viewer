@@ -64,7 +64,10 @@ export interface ScoringJobManagerConfig {
 
 interface Job {
   readonly id: string;
-  readonly request: ScoringRequest;
+  readonly options: ScoringRequest['options'];
+  /** Sequence files written at submit; content is not kept in memory. */
+  readonly refPath: string;
+  readonly asmPath: string;
   readonly jobDir: string;
   status: ScoringJobStatus;
   error?: string;
@@ -87,7 +90,7 @@ export class ScoringJobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  /** Submissions writing their job dir; counted so concurrent bursts cannot overshoot maxQueued. */
   private pendingSubmits = 0;
 
   constructor(config: ScoringJobManagerConfig) {
@@ -98,24 +101,40 @@ export class ScoringJobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  async submit(request: ScoringRequest): Promise<string> {
+  /** True when submit() would throw QueueFullError; lets routes reject before reading the body. */
+  isFull(): boolean {
     const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
-    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+    return occupied >= this.config.maxConcurrent + this.maxQueued;
+  }
+
+  async submit(request: ScoringRequest): Promise<string> {
+    if (this.isFull()) {
       throw new QueueFullError();
     }
 
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
+    const refPath = join(jobDir, `ref_${sanitizeFilename(request.reference.name)}`);
+    const asmPath = join(jobDir, `asm_${sanitizeFilename(request.assembly.name)}`);
     this.pendingSubmits++;
     try {
       await this.io.mkdir(jobDir, { recursive: true });
+      await Promise.all([
+        this.io.writeFile(refPath, request.reference.content, 'utf-8'),
+        this.io.writeFile(asmPath, request.assembly.content, 'utf-8'),
+      ]);
+    } catch (err) {
+      await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     } finally {
       this.pendingSubmits--;
     }
 
     const job: Job = {
       id: jobId,
-      request,
+      options: request.options,
+      refPath,
+      asmPath,
       jobDir,
       status: 'queued',
       slotReleased: false,
@@ -179,22 +198,13 @@ export class ScoringJobManager {
     job.status = 'running';
 
     try {
-      const refFilename = sanitizeFilename(job.request.reference.name);
-      const asmFilename = sanitizeFilename(job.request.assembly.name);
-      const refPath = join(job.jobDir, `ref_${refFilename}`);
-      const asmPath = join(job.jobDir, `asm_${asmFilename}`);
       const outputPath = join(job.jobDir, 'output.xmfa');
-
-      await Promise.all([
-        this.io.writeFile(refPath, job.request.reference.content, 'utf-8'),
-        this.io.writeFile(asmPath, job.request.assembly.content, 'utf-8'),
-      ]);
 
       const args = buildScoringCommand(
         this.config.binaryDir,
-        job.request.options,
+        job.options,
         outputPath,
-        [refPath, asmPath],
+        [job.refPath, job.asmPath],
       );
 
       const [cmd, ...cmdArgs] = args as [string, ...string[]];

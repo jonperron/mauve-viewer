@@ -77,7 +77,9 @@ export interface ReorderJobManagerConfig {
 
 interface Job {
   readonly id: string;
-  readonly request: ReorderRequest;
+  /** Sequence files written at submit; content is not kept in memory. */
+  readonly refPath: string;
+  readonly draftPath: string;
   readonly jobDir: string;
   readonly maxIterations: number;
   status: ReorderJobStatus;
@@ -111,7 +113,7 @@ export class ReorderJobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  /** Submissions writing their job dir; counted so concurrent bursts cannot overshoot maxQueued. */
   private pendingSubmits = 0;
 
   constructor(config: ReorderJobManagerConfig) {
@@ -122,17 +124,32 @@ export class ReorderJobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  async submit(request: ReorderRequest): Promise<string> {
+  /** True when submit() would throw QueueFullError; lets routes reject before reading the body. */
+  isFull(): boolean {
     const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
-    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+    return occupied >= this.config.maxConcurrent + this.maxQueued;
+  }
+
+  async submit(request: ReorderRequest): Promise<string> {
+    if (this.isFull()) {
       throw new QueueFullError();
     }
 
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
+    const refPath = join(jobDir, sanitizeFilename(request.reference.name));
+    const draftPath = join(jobDir, sanitizeFilename(request.draft.name));
     this.pendingSubmits++;
     try {
       await this.io.mkdir(jobDir, { recursive: true });
+      await Promise.all([
+        this.io.writeFile(refPath, request.reference.content, 'utf-8'),
+        this.io.writeFile(draftPath, request.draft.content, 'utf-8'),
+        this.io.mkdir(join(jobDir, 'output'), { recursive: true }),
+      ]);
+    } catch (err) {
+      await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     } finally {
       this.pendingSubmits--;
     }
@@ -141,7 +158,8 @@ export class ReorderJobManager {
 
     const job: Job = {
       id: jobId,
-      request,
+      refPath,
+      draftPath,
       jobDir,
       maxIterations,
       status: 'queued',
@@ -217,24 +235,13 @@ export class ReorderJobManager {
     job.status = 'running';
 
     try {
-      const refName = sanitizeFilename(job.request.reference.name);
-      const draftName = sanitizeFilename(job.request.draft.name);
-
-      const refPath = join(job.jobDir, refName);
-      const draftPath = join(job.jobDir, draftName);
       const outputDir = join(job.jobDir, 'output');
-
-      await Promise.all([
-        this.io.writeFile(refPath, job.request.reference.content, 'utf-8'),
-        this.io.writeFile(draftPath, job.request.draft.content, 'utf-8'),
-        this.io.mkdir(outputDir, { recursive: true }),
-      ]);
 
       const cmd = buildContigOrdererCommand({
         jarPath: this.config.jarPath,
         outputDir,
-        referenceFile: refPath,
-        draftFile: draftPath,
+        referenceFile: job.refPath,
+        draftFile: job.draftPath,
         maxIterations: job.maxIterations,
       });
 

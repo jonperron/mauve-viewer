@@ -62,7 +62,6 @@ import {
   submitAlignment,
   getAlignmentResult,
 } from '../alignment/index.ts';
-import { FILE_TOO_LARGE_MESSAGE } from '../alignment/api-client.ts';
 import { createSummaryExportDialog } from './toolbar/options/summary-export-dialog.ts';
 import { createLcbWeightSlider } from './lcb-weight-slider.ts';
 import type { LcbWeightSliderHandle } from './lcb-weight-slider.ts';
@@ -572,18 +571,10 @@ export function renderAlignment(
     onAlignGenomes: () => {
       activeDialogHandle?.destroy();
       activeDialogHandle = createAlignmentDialog(container, [], async (result) => {
-        activeDialogHandle?.destroy();
-        activeDialogHandle = undefined;
         const config = { baseUrl: '' } as const;
-        let jobId: string;
-        try {
-          const created = await submitAlignment(config, { sequences: result.sequences, params: result.params });
-          jobId = created.jobId;
-        } catch (err) {
-          // The dialog is already closed; only the size error is actionable for the user
-          if (err instanceof Error && err.message === FILE_TOO_LARGE_MESSAGE) window.alert(err.message);
-          return;
-        }
+        // A rejection keeps the dialog open and shows the message inline
+        const { jobId } = await submitAlignment(config, { sequences: result.sequences, params: result.params });
+        activeDialogHandle?.destroy();
         activeDialogHandle = createAlignmentProgress(container, config, jobId, {
           onComplete: async (completedJobId) => {
             try {

@@ -258,4 +258,19 @@ describe('POST /api/reorder — size limits', () => {
 
     expect(response.statusCode).toBe(413);
   });
+
+  it('answers 429 before reading the body when the queue is full', async () => {
+    vi.spyOn(jobManager, 'isFull').mockReturnValue(true);
+    const submit = vi.spyOn(jobManager, 'submit');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/reorder',
+      // A declared length over the body limit would be a 413 if the body were read first
+      headers: { 'content-type': 'application/json', 'content-length': String(23 * MiB + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(submit).not.toHaveBeenCalled();
+  });
 });

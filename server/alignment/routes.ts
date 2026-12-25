@@ -1,19 +1,20 @@
 import type { FastifyInstance } from 'fastify';
 import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
-import { QueueFullError } from '../job-limits.js';
+import { QueueFullError, rejectWhenFull } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
-/** Maximum allowed sequence content size in bytes (50 MB, same as scoring) */
+/** Maximum allowed sequence content size in bytes (50 MiB, same as scoring) */
 const MAX_SEQUENCE_BYTES = 50 * 1024 * 1024;
 
 /**
- * Maximum number of sequences per job. Legacy Mauve has no limit, but the whole
- * body is buffered as one string and must stay well under V8's ~512 MiB string cap.
+ * Maximum total content of all sequences in bytes (128 MiB). Legacy Mauve has no
+ * sequence-count limit; the real constraint is memory (peak ≈ 3.5× the body while
+ * parsing), so the cap is on bytes: 8 × 15 MB GenBank or 2 × 50 MB both fit.
  */
-const MAX_SEQUENCES = 8;
+const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
-const BODY_LIMIT = submitBodyLimit(MAX_SEQUENCE_BYTES, MAX_SEQUENCES);
+const BODY_LIMIT = submitBodyLimit(MAX_TOTAL_BYTES, 1);
 
 const VALID_FORMATS = ['fasta', 'genbank', 'embl', 'raw'];
 /** Seed weight bounds of the legacy AlignFrame seed length slider (3–21). */
@@ -75,15 +76,11 @@ export function registerAlignmentRoutes(
   jobManager: JobManager,
 ): void {
   /** POST /api/align — Submit a new alignment job */
-  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
+  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
     const body = request.body;
 
     if (!body?.sequences || !Array.isArray(body.sequences) || body.sequences.length < 2) {
       return reply.status(400).send({ error: 'At least two sequences are required' });
-    }
-
-    if (body.sequences.length > MAX_SEQUENCES) {
-      return reply.status(400).send({ error: `At most ${MAX_SEQUENCES} sequences are allowed` });
     }
 
     if (!body.params?.algorithm) {
@@ -107,11 +104,15 @@ export function registerAlignmentRoutes(
       return reply.status(400).send({ error: paramsError });
     }
 
-    const oversized = body.sequences.findIndex(
-      (seq) => typeof seq.content === 'string' && Buffer.byteLength(seq.content, 'utf-8') > MAX_SEQUENCE_BYTES,
+    const sizes = body.sequences.map((seq) =>
+      typeof seq.content === 'string' ? Buffer.byteLength(seq.content, 'utf-8') : 0,
     );
+    const oversized = sizes.findIndex((size) => size > MAX_SEQUENCE_BYTES);
     if (oversized !== -1) {
       return reply.status(400).send({ error: `sequences[${oversized}]: content exceeds maximum allowed size` });
+    }
+    if (sizes.reduce((a, b) => a + b, 0) > MAX_TOTAL_BYTES) {
+      return reply.status(400).send({ error: 'sequences: total content exceeds maximum allowed size' });
     }
 
     let jobId: string;

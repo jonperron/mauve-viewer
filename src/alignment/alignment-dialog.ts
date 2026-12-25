@@ -5,7 +5,12 @@ import type {
   MauveAlignerParams,
   ProgressiveMauveParams,
 } from './types.ts';
-import { FILE_TOO_LARGE_MESSAGE, MAX_SEQUENCE_MB, MAX_SEQUENCES } from './api-client.ts';
+import {
+  FILE_TOO_LARGE_MESSAGE,
+  MAX_SEQUENCE_MB,
+  MAX_TOTAL_MB,
+  TOTAL_TOO_LARGE_MESSAGE,
+} from './api-client.ts';
 
 /** Sequence format choices supported by the alignment API */
 type SequenceFormat = AlignmentSequenceInput['format'];
@@ -84,12 +89,14 @@ function escapeHtml(text: string): string {
  * collinear toggle, full alignment toggle), algorithm-specific options,
  * and sequence input with drag-and-drop support.
  *
- * Calls `onConfirm` with the chosen sequences and parameters.
+ * Calls `onConfirm` with the chosen sequences and parameters. If it returns a
+ * promise, the dialog stays open until it settles: it closes on success and
+ * shows the rejection message inline on failure.
  */
 export function createAlignmentDialog(
   container: HTMLElement,
   loadedSequences: readonly LoadedSequence[],
-  onConfirm: (result: AlignmentDialogResult) => void,
+  onConfirm: (result: AlignmentDialogResult) => Promise<void> | void,
 ): AlignmentDialogHandle {
   const dialog = document.createElement('dialog');
   dialog.className = 'alignment-dialog';
@@ -222,12 +229,19 @@ export function createAlignmentDialog(
   const dropZone = dialog.querySelector('.align-seq-drop-zone') as HTMLDivElement;
   const fileInput = dialog.querySelector('.align-seq-file-input') as HTMLInputElement;
   const submitBtn = dialog.querySelector('.align-submit-btn') as HTMLButtonElement;
+  const errorMsg = dialog.querySelector('.align-error-msg') as HTMLParagraphElement;
 
   function updateSubmitState(): void {
     submitBtn.disabled = sequences.length < 2;
   }
 
+  function showError(message: string | undefined): void {
+    errorMsg.textContent = message ?? '';
+    errorMsg.style.display = message ? '' : 'none';
+  }
+
   function updateSequenceList(): void {
+    showError(undefined);
     seqList.innerHTML = buildSequenceListHtml(sequences);
     seqCountValue.textContent = String(sequences.length);
     updateSubmitState();
@@ -383,24 +397,31 @@ export function createAlignmentDialog(
   }
 
   function sizeError(): string | undefined {
-    if (sequences.length > MAX_SEQUENCES) return `Too many sequences: maximum ${MAX_SEQUENCES}`;
-    const tooLarge = sequences.some((s) => new Blob([s.content]).size > MAX_SEQUENCE_MB * 1024 * 1024);
-    return tooLarge ? FILE_TOO_LARGE_MESSAGE : undefined;
+    const sizes = sequences.map((s) => new Blob([s.content]).size);
+    if (sizes.some((size) => size > MAX_SEQUENCE_MB * 1024 * 1024)) return FILE_TOO_LARGE_MESSAGE;
+    const total = sizes.reduce((a, b) => a + b, 0);
+    return total > MAX_TOTAL_MB * 1024 * 1024 ? TOTAL_TOO_LARGE_MESSAGE : undefined;
   }
 
   function handleConfirm(): void {
     if (sequences.length < 2) return;
     const error = sizeError();
-    const errorMsg = dialog.querySelector('.align-error-msg') as HTMLParagraphElement;
-    errorMsg.textContent = error ?? '';
-    errorMsg.style.display = error ? '' : 'none';
+    showError(error);
     if (error) return;
     const result: AlignmentDialogResult = {
       sequences: buildSequenceInputs(),
       params: buildParams(),
     };
-    destroy();
-    onConfirm(result);
+    const pending = onConfirm(result);
+    if (!pending) {
+      destroy();
+      return;
+    }
+    submitBtn.disabled = true;
+    pending.then(destroy, (err: unknown) => {
+      showError(err instanceof Error ? err.message : 'Alignment submission failed');
+      updateSubmitState();
+    });
   }
 
   const cancelBtn = dialog.querySelector('.export-cancel-btn') as HTMLButtonElement;

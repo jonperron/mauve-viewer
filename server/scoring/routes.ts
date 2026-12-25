@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ScoringJobManager } from './job-manager.js';
 import type { ScoringRequest } from './types.js';
-import { QueueFullError } from '../job-limits.js';
+import { QueueFullError, rejectWhenFull } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
@@ -52,7 +52,7 @@ export function registerScoringRoutes(
   jobManager: ScoringJobManager,
 ): void {
   /** POST /api/score — Submit a new assembly scoring job */
-  app.post<{ Body: ScoringRequest }>('/api/score', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
+  app.post<{ Body: ScoringRequest }>('/api/score', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {

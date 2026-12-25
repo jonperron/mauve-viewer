@@ -255,6 +255,27 @@ describe('createReorderDialog', () => {
     expect(errorMsg.textContent).toBeTruthy();
   });
 
+  it('rejects an oversized draft before upload with the shared size message', async () => {
+    const container = createContainer();
+    createReorderDialog(container);
+
+    const refInput = container.querySelector('.reorder-ref-input') as HTMLInputElement;
+    const draftInput = container.querySelector('.reorder-draft-input') as HTMLInputElement;
+    Object.defineProperty(refInput, 'files', { value: [makeFile('ref.fasta', '>ref\nATCG')] });
+    refInput.dispatchEvent(new Event('change'));
+    const big = makeFile('draft.fasta', '');
+    Object.defineProperty(big, 'size', { value: 10 * 1024 * 1024 + 1 });
+    Object.defineProperty(draftInput, 'files', { value: [big] });
+    draftInput.dispatchEvent(new Event('change'));
+
+    (container.querySelector('.reorder-start-btn') as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const errorMsg = container.querySelector('.reorder-phase-input .reorder-error-msg') as HTMLParagraphElement;
+    expect(errorMsg.textContent).toBe('File too large: maximum 10 MB per sequence (draft)');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('shows the file-too-large message when the server answers 413', async () => {
     vi.mocked(fetch).mockResolvedValue({ ok: false, status: 413, json: async () => ({}) } as Response);
 

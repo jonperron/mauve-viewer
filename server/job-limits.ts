@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 /** Default maximum number of jobs waiting for a free slot. */
 export const DEFAULT_MAX_QUEUED = 20;
@@ -22,4 +23,17 @@ export function killWithGrace(proc: ChildProcess, graceMs: number = KILL_GRACE_M
   const timer = setTimeout(() => proc.kill('SIGKILL'), graceMs);
   timer.unref?.();
   proc.once('close', () => clearTimeout(timer));
+}
+
+/**
+ * onRequest hook for submit routes: answers 429 before the (possibly large) body
+ * is read when the manager could not accept the job anyway.
+ */
+export function rejectWhenFull(manager: { isFull(): boolean }) {
+  return async (_request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
+    if (manager.isFull()) {
+      return reply.status(429).send({ error: new QueueFullError().message });
+    }
+    return undefined;
+  };
 }

@@ -12,9 +12,9 @@ import type {
 } from './types.ts';
 
 /** Per-sequence cap; mirrors MAX_SEQUENCE_BYTES in server/scoring/routes.ts — keep in sync. */
-export const MAX_SEQUENCE_MB = 50;
+const MAX_SEQUENCE_MB = 50;
 
-export const FILE_TOO_LARGE_MESSAGE = `File too large: maximum ${MAX_SEQUENCE_MB} MB per sequence`;
+const FILE_TOO_LARGE_MESSAGE = `File too large: maximum ${MAX_SEQUENCE_MB} MB per sequence`;
 
 /** Maps a 413 or an over-cap 400 to a clear size message. */
 function submitErrorMessage(status: number, body: unknown, fallback: string): string {

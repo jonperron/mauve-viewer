@@ -9,15 +9,18 @@ import type {
 /** Per-sequence cap; mirrors MAX_SEQUENCE_BYTES in server/alignment/routes.ts — keep in sync. */
 export const MAX_SEQUENCE_MB = 50;
 
-/** Max sequences per job; mirrors MAX_SEQUENCES in server/alignment/routes.ts — keep in sync. */
-export const MAX_SEQUENCES = 8;
+/** Total cap over all sequences; mirrors MAX_TOTAL_BYTES in server/alignment/routes.ts — keep in sync. */
+export const MAX_TOTAL_MB = 128;
 
 export const FILE_TOO_LARGE_MESSAGE = `File too large: maximum ${MAX_SEQUENCE_MB} MB per sequence`;
+export const TOTAL_TOO_LARGE_MESSAGE = `Files too large: maximum ${MAX_TOTAL_MB} MB in total`;
 
 /** Maps a 413 or an over-cap 400 to a clear size message. */
 function submitErrorMessage(status: number, body: unknown, fallback: string): string {
   const message = extractErrorMessage(body, fallback);
-  return status === 413 || message.endsWith('content exceeds maximum allowed size') ? FILE_TOO_LARGE_MESSAGE : message;
+  // The body limit is derived from the total cap, so a 413 means the total is too large
+  if (status === 413 || message.startsWith('sequences: total content')) return TOTAL_TOO_LARGE_MESSAGE;
+  return message.endsWith('content exceeds maximum allowed size') ? FILE_TOO_LARGE_MESSAGE : message;
 }
 
 function extractErrorMessage(body: unknown, fallback: string): string {

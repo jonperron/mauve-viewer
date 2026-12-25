@@ -345,3 +345,41 @@ describe('ReorderJobManager limits', () => {
     expect(m.getStatus(id)?.status).toBe('completed');
   });
 });
+
+describe('ReorderJobManager — sequence files written at submit', () => {
+  function queueOnlyManager(): ReorderJobManager {
+    // maxConcurrent 0 keeps every job queued, so no process is spawned
+    return new ReorderJobManager({ jarPath: '/opt/mauve/Mauve.jar', workDir: '/tmp/reorder-test-jobs', maxConcurrent: 0, maxQueued: 1, cleanupDelayMs: -1, io });
+  }
+
+  it('writes the files at submit and keeps no sequence content on the job', async () => {
+    const queued = queueOnlyManager();
+    await queued.submit(validRequest);
+
+    expect(vi.mocked(io.writeFile).mock.calls.map((c) => c[1])).toEqual(
+      expect.arrayContaining(['>ref\nATCG', '>draft\nGCTA']),
+    );
+    const jobs = [...(queued as unknown as { jobs: Map<string, unknown> }).jobs.values()];
+    for (const content of ['>ref\nATCG', '>draft\nGCTA']) {
+      expect(JSON.stringify(jobs)).not.toContain(JSON.stringify(content).slice(1, -1));
+    }
+  });
+
+  it('removes the job dir and frees the slot when writing fails', async () => {
+    const queued = queueOnlyManager();
+    vi.mocked(io.writeFile).mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(queued.submit(validRequest)).rejects.toThrow('disk full');
+    const jobDir = vi.mocked(io.mkdir).mock.calls[0]![0];
+    expect(io.rm).toHaveBeenCalledWith(jobDir, { recursive: true, force: true });
+    expect(queued.isFull()).toBe(false);
+  });
+
+  it('reports isFull once running + queued reaches the limit', async () => {
+    const queued = queueOnlyManager();
+    expect(queued.isFull()).toBe(false);
+    await queued.submit(validRequest);
+    expect(queued.isFull()).toBe(true);
+    await expect(queued.submit(validRequest)).rejects.toBeInstanceOf(QueueFullError);
+  });
+});

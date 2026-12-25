@@ -272,11 +272,11 @@ export function createReorderDialog(
     hideInputError();
 
     if (refFile.size > MAX_FILE_BYTES) {
-      showInputError('Reference file is too large (max 10 MB).');
+      showInputError(`${FILE_TOO_LARGE_MESSAGE} (reference)`);
       return;
     }
     if (draftFile.size > MAX_FILE_BYTES) {
-      showInputError('Draft file is too large (max 10 MB).');
+      showInputError(`${FILE_TOO_LARGE_MESSAGE} (draft)`);
       return;
     }
 

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import type {
   AlignmentJobStatus,
   AlignmentJobStatusResponse,
+  AlignmentParams,
   AlignmentProgressEvent,
   AlignmentRequest,
 } from './types.js';
@@ -53,7 +54,9 @@ export interface JobManagerConfig {
 
 interface Job {
   readonly id: string;
-  readonly request: AlignmentRequest;
+  readonly params: AlignmentParams;
+  /** Sequence files written at submit; content is not kept in memory. */
+  readonly sequencePaths: readonly string[];
   readonly jobDir: string;
   status: AlignmentJobStatus;
   progress: string;
@@ -73,7 +76,7 @@ export class JobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  /** Submissions writing their job dir; counted so concurrent bursts cannot overshoot maxQueued. */
   private pendingSubmits = 0;
 
   constructor(config: JobManagerConfig) {
@@ -84,24 +87,39 @@ export class JobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  async submit(request: AlignmentRequest): Promise<string> {
+  /** True when submit() would throw QueueFullError; lets routes reject before reading the body. */
+  isFull(): boolean {
     const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
-    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+    return occupied >= this.config.maxConcurrent + this.maxQueued;
+  }
+
+  async submit(request: AlignmentRequest): Promise<string> {
+    if (this.isFull()) {
       throw new QueueFullError();
     }
 
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
+    const sequencePaths = request.sequences.map((seq, i) =>
+      join(jobDir, `seq_${i}_${sanitizeFilename(seq.name)}`),
+    );
     this.pendingSubmits++;
     try {
       await this.io.mkdir(jobDir, { recursive: true });
+      await Promise.all(
+        request.sequences.map((seq, i) => this.io.writeFile(sequencePaths[i]!, seq.content, 'utf-8')),
+      );
+    } catch (err) {
+      await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     } finally {
       this.pendingSubmits--;
     }
 
     const job: Job = {
       id: jobId,
-      request,
+      params: request.params,
+      sequencePaths,
       jobDir,
       status: 'queued',
       progress: '',
@@ -196,21 +214,12 @@ export class JobManager {
     job.status = 'running';
 
     try {
-      // Write sequence files to job directory
-      const sequencePaths: string[] = [];
-      for (let i = 0; i < job.request.sequences.length; i++) {
-        const seq = job.request.sequences[i]!;
-        const seqPath = join(job.jobDir, `seq_${i}_${sanitizeFilename(seq.name)}`);
-        await this.io.writeFile(seqPath, seq.content, 'utf-8');
-        sequencePaths.push(seqPath);
-      }
-
       const outputPath = join(job.jobDir, 'output.xmfa');
       const cmd = buildCommand(
         this.config.binaryDir,
-        job.request.params,
+        job.params,
         outputPath,
-        sequencePaths,
+        job.sequencePaths,
       );
 
       const [binary, ...args] = cmd;

@@ -3,6 +3,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyWebSocket from '@fastify/websocket';
 import { registerAlignmentRoutes, registerAlignmentWebSocket } from './routes.js';
 import { JobManager } from './job-manager.js';
+import { buildApp } from '../app.js';
+import { tmpdir } from 'node:os';
 import { QueueFullError } from '../job-limits.js';
 
 let app: FastifyInstance;
@@ -366,40 +368,71 @@ describe('POST /api/align — size limits', () => {
     expect(response.json()).toEqual({ error: 'sequences[1]: content exceeds maximum allowed size' });
   });
 
-  it('rejects more than 8 sequences', async () => {
+  it('rejects sequences whose total content exceeds 128 MB', async () => {
+    const part = 'A'.repeat(43 * MiB);
     const response = await app.inject({
       method: 'POST',
       url: '/api/align',
-      payload: { sequences: Array.from({ length: 9 }, () => seq('>a\nATCG')), params },
+      payload: { sequences: [seq(part), seq(part), seq(part)], params },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ error: 'At most 8 sequences are allowed' });
+    expect(response.json()).toEqual({ error: 'sequences: total content exceeds maximum allowed size' });
   });
 
-  it('returns 413 when the body exceeds 8 × 50 MB + 10% + 1 MiB', async () => {
+  it('accepts more than 8 sequences when the total is within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('many');
     const response = await app.inject({
       method: 'POST',
       url: '/api/align',
-      headers: { 'content-type': 'application/json', 'content-length': String(441 * MiB + 1) },
+      payload: { sequences: Array.from({ length: 12 }, () => seq('>a\nATCG')), params },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('returns 413 when the body exceeds 128 MB + 10% + 1 MiB', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
       payload: '{}',
     });
 
     expect(response.statusCode).toBe(413);
   });
 
-  it('keeps the 1 MiB default limit on other routes', async () => {
-    const other = Fastify({ logger: false });
-    registerAlignmentRoutes(other, jobManager);
-    other.post('/other', async () => ({ ok: true }));
-    await other.ready();
-
-    const response = await other.inject({
+  it('answers 429 before reading the body when the queue is full', async () => {
+    vi.spyOn(jobManager, 'isFull').mockReturnValue(true);
+    const submit = vi.spyOn(jobManager, 'submit');
+    const response = await app.inject({
       method: 'POST',
-      url: '/other',
+      url: '/api/align',
+      // A declared length over the body limit would be a 413 if the body were read first
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the 1 MiB default limit on other routes of the app', async () => {
+    const built = buildApp({
+      logger: false,
+      staticRoot: tmpdir(),
+      alignment: { binaryDir: '/nonexistent', workDir: '/tmp/mauve-test-jobs', maxConcurrent: 1 },
+    });
+    built.post('/api/other', async () => ({ ok: true }));
+    await built.ready();
+
+    const response = await built.inject({
+      method: 'POST',
+      url: '/api/other',
       payload: { data: 'A'.repeat(MiB) },
     });
-    await other.close();
+    await built.close();
 
     expect(response.statusCode).toBe(413);
   });

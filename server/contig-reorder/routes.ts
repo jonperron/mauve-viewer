@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ReorderJobManager } from './job-manager.js';
 import type { ReorderRequest } from './types.js';
-import { QueueFullError } from '../job-limits.js';
+import { QueueFullError, rejectWhenFull } from '../job-limits.js';
 import { submitBodyLimit } from '../body-limit.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
@@ -40,7 +40,7 @@ export function registerReorderRoutes(
   jobManager: ReorderJobManager,
 ): void {
   /** POST /api/reorder — Submit a new contig reordering job */
-  app.post<{ Body: ReorderRequest }>('/api/reorder', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
+  app.post<{ Body: ReorderRequest }>('/api/reorder', { bodyLimit: BODY_LIMIT, onRequest: rejectWhenFull(jobManager) }, async (request, reply) => {
     const body = request.body;
 
     if (!body || typeof body !== 'object') {
