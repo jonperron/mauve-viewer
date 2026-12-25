@@ -19,13 +19,15 @@ const MAX_CONCURRENT = Number(process.env.MAUVE_MAX_CONCURRENT ?? 2);
 if (!Number.isInteger(MAX_CONCURRENT) || MAX_CONCURRENT < 1) {
   throw new RangeError(`Invalid MAUVE_MAX_CONCURRENT: ${process.env.MAUVE_MAX_CONCURRENT}`);
 }
-const MAX_QUEUED = Number(process.env.MAUVE_MAX_QUEUED ?? 20);
+// `||` so an empty variable (e.g. `MAUVE_MAX_QUEUED=`) means unset rather than 0
+const MAX_QUEUED = Number(process.env.MAUVE_MAX_QUEUED || 20);
 if (!Number.isInteger(MAX_QUEUED) || MAX_QUEUED < 0) {
   throw new RangeError(`Invalid MAUVE_MAX_QUEUED: ${process.env.MAUVE_MAX_QUEUED}`);
 }
-const JOB_TIMEOUT_MS = Number(process.env.MAUVE_JOB_TIMEOUT_MS ?? 2 * 60 * 60 * 1000);
 // setTimeout overflows above 2^31-1 ms and would fire immediately
-if (!Number.isInteger(JOB_TIMEOUT_MS) || JOB_TIMEOUT_MS < 1 || JOB_TIMEOUT_MS > 2 ** 31 - 1) {
+const isValidTimeout = (ms: number): boolean => Number.isInteger(ms) && ms >= 1 && ms <= 2 ** 31 - 1;
+const JOB_TIMEOUT_MS = Number(process.env.MAUVE_JOB_TIMEOUT_MS || 2 * 60 * 60 * 1000);
+if (!isValidTimeout(JOB_TIMEOUT_MS)) {
   throw new RangeError(`Invalid MAUVE_JOB_TIMEOUT_MS: ${process.env.MAUVE_JOB_TIMEOUT_MS}`);
 }
 
@@ -36,6 +38,13 @@ const REORDER_MAX_CONCURRENT = Number(process.env.MAUVE_REORDER_MAX_CONCURRENT ?
 if (!Number.isInteger(REORDER_MAX_CONCURRENT) || REORDER_MAX_CONCURRENT < 1) {
   throw new RangeError(
     `Invalid MAUVE_REORDER_MAX_CONCURRENT: ${process.env.MAUVE_REORDER_MAX_CONCURRENT}`,
+  );
+}
+// Reorder runs up to 15 alignments per job, so it gets its own limit
+const REORDER_JOB_TIMEOUT_MS = Number(process.env.MAUVE_REORDER_JOB_TIMEOUT_MS || JOB_TIMEOUT_MS);
+if (!isValidTimeout(REORDER_JOB_TIMEOUT_MS)) {
+  throw new RangeError(
+    `Invalid MAUVE_REORDER_JOB_TIMEOUT_MS: ${process.env.MAUVE_REORDER_JOB_TIMEOUT_MS}`,
   );
 }
 
@@ -55,7 +64,7 @@ const app = buildApp({
         workDir: REORDER_WORK_DIR,
         maxConcurrent: REORDER_MAX_CONCURRENT,
         maxQueued: MAX_QUEUED,
-        timeoutMs: JOB_TIMEOUT_MS,
+        timeoutMs: REORDER_JOB_TIMEOUT_MS,
       }
     : undefined,
 });

@@ -24,6 +24,7 @@ import {
   DEFAULT_MAX_QUEUED,
   QueueFullError,
   TIMEOUT_ERROR,
+  isCancelled,
   killWithGrace,
 } from '../job-limits.js';
 
@@ -176,9 +177,9 @@ export class ReorderJobManager {
     if (!job) return false;
     if (job.status !== 'queued' && job.status !== 'running') return false;
 
-    clearTimeout(job.timer);
+    // Keep the job timer: close clears it, and SIGKILL escalation frees the slot if SIGTERM is ignored
     if (job.process && !job.process.killed) {
-      job.process.kill('SIGTERM');
+      killWithGrace(job.process);
     }
 
     const queueIdx = this.queue.indexOf(jobId);
@@ -229,6 +230,14 @@ export class ReorderJobManager {
         this.io.writeFile(draftPath, job.request.draft.content, 'utf-8'),
         this.io.mkdir(outputDir, { recursive: true }),
       ]);
+
+      // Cancelled while writing inputs: never spawn, give the slot back
+      if (isCancelled(job)) {
+        this.releaseRunningSlot(job);
+        this.processQueue();
+        this.scheduleCleanup(job.id);
+        return;
+      }
 
       const cmd = buildContigOrdererCommand({
         jarPath: this.config.jarPath,

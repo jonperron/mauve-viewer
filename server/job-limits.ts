@@ -23,3 +23,8 @@ export function killWithGrace(proc: ChildProcess, graceMs: number = KILL_GRACE_M
   timer.unref?.();
   proc.once('close', () => clearTimeout(timer));
 }
+
+/** Read status through a call so TypeScript does not keep a narrowing from before an await. */
+export function isCancelled(job: { readonly status: string }): boolean {
+  return job.status === 'cancelled';
+}

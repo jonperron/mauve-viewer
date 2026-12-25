@@ -19,6 +19,7 @@ import {
   DEFAULT_MAX_QUEUED,
   QueueFullError,
   TIMEOUT_ERROR,
+  isCancelled,
   killWithGrace,
 } from '../job-limits.js';
 
@@ -135,9 +136,9 @@ export class JobManager {
     if (!job) return false;
     if (job.status !== 'queued' && job.status !== 'running') return false;
 
-    clearTimeout(job.timer);
+    // Keep the job timer: close clears it, and SIGKILL escalation frees the slot if SIGTERM is ignored
     if (job.process && !job.process.killed) {
-      job.process.kill('SIGTERM');
+      killWithGrace(job.process);
     }
 
     // Remove from queue if still queued
@@ -203,6 +204,14 @@ export class JobManager {
         const seqPath = join(job.jobDir, `seq_${i}_${sanitizeFilename(seq.name)}`);
         await this.io.writeFile(seqPath, seq.content, 'utf-8');
         sequencePaths.push(seqPath);
+      }
+
+      // Cancelled while writing inputs: never spawn, give the slot back
+      if (isCancelled(job)) {
+        this.releaseRunningSlot(job);
+        this.processQueue();
+        this.scheduleCleanup(job.id);
+        return;
       }
 
       const outputPath = join(job.jobDir, 'output.xmfa');

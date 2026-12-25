@@ -461,7 +461,8 @@ components:
     QueueFull:
       description: >
         The server's job queue is full (all concurrent slots busy and
-        `MAUVE_MAX_QUEUED` jobs already waiting). No job is created; retry later.
+        the configured number of jobs already waiting, `MAUVE_MAX_QUEUED` for
+        alignment and reorder). No job is created; retry later.
       content:
         application/json:
           schema:
@@ -782,7 +783,7 @@ components:
           type: string
           description: >
             Error message if the job failed. `Job exceeded time limit` when the
-            process ran longer than `MAUVE_JOB_TIMEOUT_MS` and was killed.
+            process ran longer than `MAUVE_REORDER_JOB_TIMEOUT_MS` and was killed.
           example: "Process exited with code 1"
 
     ReorderResult:
@@ -896,7 +897,7 @@ components:
           type: string
           description: >
             Error message if the job failed. `Job exceeded time limit` when the
-            process ran longer than `MAUVE_JOB_TIMEOUT_MS` and was killed.
+            process ran longer than the configured time limit and was killed.
           example: "Scoring process exited with code 1"
 
     ScoringResult:

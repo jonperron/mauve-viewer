@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { basename, dirname } from 'node:path';
 import { JobManager, type JobManagerIO } from './job-manager.js';
 import { QueueFullError } from '../job-limits.js';
 import type { AlignmentRequest, AlignmentProgressEvent } from './types.js';
@@ -50,6 +51,11 @@ const validRequest: AlignmentRequest = {
     sumOfPairsScoring: true,
   },
 };
+
+/** Job ID of the n-th writeFile call (written files live in <workDir>/<jobId>/). */
+function jobIdOf(callIndex: number): string {
+  return basename(dirname(vi.mocked(io.writeFile).mock.calls[callIndex]![0] as string));
+}
 
 let manager: JobManager;
 let io: ReturnType<typeof createMockIO>;
@@ -507,17 +513,54 @@ describe('JobManager limits', () => {
     expect(m.getStatus(id)?.status).toBe('completed');
   });
 
-  it('clears the timer when the job is cancelled', async () => {
+  it('escalates to SIGKILL when a cancelled process ignores SIGTERM, then starts the next job', async () => {
     vi.useFakeTimers();
     const m = limitedManager();
-    const proc = createMockProcess();
-    io.spawn.mockReturnValue(proc as never);
-    const id = await m.submit(validRequest);
+    const first = createMockProcess();
+    const second = createMockProcess();
+    io.spawn.mockReturnValueOnce(first as never).mockReturnValueOnce(second as never);
+    void m.submit(validRequest);
+    await vi.advanceTimersByTimeAsync(0);
+    const id1 = jobIdOf(0);
+    const id2 = await m.submit(validRequest);
 
-    m.cancel(id);
+    expect(m.cancel(id1)).toBe(true);
+    expect(first.kill).toHaveBeenCalledWith('SIGTERM');
+    vi.advanceTimersByTime(5000);
+    expect(first.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(m.getStatus(id2)?.status).toBe('queued'); // slot held until the process is gone
+
+    first.emit('close', null);
     expect(vi.getTimerCount()).toBe(0);
-    proc.emit('close', null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.getStatus(id1)?.status).toBe('cancelled');
+    expect(m.getStatus(id2)?.status).toBe('running');
+    expect(io.spawn).toHaveBeenCalledTimes(2);
+  });
 
-    expect(m.getStatus(id)?.status).toBe('cancelled');
+  it('does not spawn a job cancelled while its inputs are being written', async () => {
+    vi.useFakeTimers();
+    const m = limitedManager();
+    let finishWrite!: () => void;
+    vi.mocked(io.writeFile).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        finishWrite = resolve;
+      }),
+    );
+    io.spawn.mockReturnValue(createMockProcess() as never);
+    const firstDone = m.submit(validRequest);
+    await vi.advanceTimersByTimeAsync(0);
+    const id1 = jobIdOf(0);
+    const id2 = await m.submit(validRequest);
+    expect(m.getStatus(id2)?.status).toBe('queued');
+
+    m.cancel(id1);
+    finishWrite();
+    await firstDone;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(io.spawn).toHaveBeenCalledTimes(1); // only the next job
+    expect(m.getStatus(id1)?.status).toBe('cancelled');
+    expect(m.getStatus(id2)?.status).toBe('running');
   });
 });
