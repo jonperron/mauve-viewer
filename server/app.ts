@@ -19,8 +19,33 @@ export interface ServerOptions {
   readonly scoring?: ScoringJobManagerConfig;
 }
 
+// Derived from the built client: one same-origin module script, inline <style>/style= attributes,
+// blob: images (SVG→PNG export), same-origin fetch + WebSocket, and PATRIC genome labels.
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' blob:",
+  "connect-src 'self' https://p3.theseed.org",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join('; ');
+
+const SECURITY_HEADERS = {
+  'content-security-policy': CONTENT_SECURITY_POLICY,
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'x-frame-options': 'DENY',
+} as const;
+
 export function buildApp(options: ServerOptions): FastifyInstance {
   const app = Fastify({ logger: options.logger });
+
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.headers(SECURITY_HEADERS);
+  });
 
   app.register(fastifyStatic, {
     root: options.staticRoot,
