@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { buildApp } from './app.js';
+import { buildApp, CONTENT_SECURITY_POLICY } from './app.js';
 
 describe('security headers', () => {
   let app: FastifyInstance;
@@ -22,14 +22,10 @@ describe('security headers', () => {
   });
 
   const expectSecurityHeaders = (headers: Record<string, unknown>): void => {
-    const csp = String(headers['content-security-policy']);
-    expect(csp).toContain("default-src 'self'");
-    expect(csp).toContain("script-src 'self'");
-    expect(csp).toContain("object-src 'none'");
-    expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toContain('connect-src \'self\' https://p3.theseed.org');
+    // Exact match so any widening of the policy (e.g. 'unsafe-inline' scripts) fails the test.
+    expect(headers['content-security-policy']).toBe(CONTENT_SECURITY_POLICY);
     expect(headers['x-content-type-options']).toBe('nosniff');
-    expect(headers['referrer-policy']).toBe('no-referrer');
+    expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
     expect(headers['x-frame-options']).toBe('DENY');
   };
 
@@ -46,11 +42,33 @@ describe('security headers', () => {
     expectSecurityHeaders(response.headers);
   });
 
-  it('sets them on static files and API 404s', async () => {
+  it('sets them on static files', async () => {
     const file = await app.inject({ method: 'GET', url: '/index.html' });
+    expect(file.statusCode).toBe(200);
     expectSecurityHeaders(file.headers);
+  });
+
+  it('sets them on API 404s', async () => {
     const missing = await app.inject({ method: 'GET', url: '/api/nope' });
     expect(missing.statusCode).toBe(404);
     expectSecurityHeaders(missing.headers);
+  });
+
+  it('sets them on error responses', async () => {
+    // A POST route is needed for the body parser to run; no job is ever started.
+    const withApi = buildApp({
+      logger: false,
+      staticRoot,
+      alignment: { binaryDir: staticRoot, workDir: staticRoot, maxConcurrent: 1 },
+    });
+    const badJson = await withApi.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json' },
+      payload: '{not json',
+    });
+    await withApi.close();
+    expect(badJson.statusCode).toBe(400);
+    expectSecurityHeaders(badJson.headers);
   });
 });
