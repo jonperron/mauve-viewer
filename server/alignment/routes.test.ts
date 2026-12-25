@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyWebSocket from '@fastify/websocket';
 import { registerAlignmentRoutes, registerAlignmentWebSocket } from './routes.js';
 import { JobManager } from './job-manager.js';
+import { QueueFullError } from '../job-limits.js';
 
 let app: FastifyInstance;
 let jobManager: JobManager;
@@ -88,6 +89,25 @@ describe('POST /api/align', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: 'Each sequence must have name, content, and format' });
+  });
+
+  it('returns 429 when the job queue is full', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new QueueFullError());
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: {
+        sequences: [
+          { name: 'a.fasta', content: '>a\nATCG', format: 'fasta' },
+          { name: 'b.fasta', content: '>b\nGCTA', format: 'fasta' },
+        ],
+        params: { algorithm: 'progressiveMauve' },
+      },
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(response.json().error).toMatch(/too many queued jobs/i);
   });
 
   it('returns 201 with jobId for valid request', async () => {

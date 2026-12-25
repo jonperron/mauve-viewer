@@ -18,6 +18,13 @@ import type {
   ScoringResult,
 } from './types.js';
 import { buildScoringCommand } from './command-builder.js';
+import {
+  DEFAULT_JOB_TIMEOUT_MS,
+  DEFAULT_MAX_QUEUED,
+  QueueFullError,
+  TIMEOUT_ERROR,
+  killWithGrace,
+} from '../job-limits.js';
 
 /** I/O functions injected for testability. Defaults to Node.js built-ins. */
 export interface ScoringJobManagerIO {
@@ -46,6 +53,10 @@ export interface ScoringJobManagerConfig {
   /** Directory where job working directories are created */
   readonly workDir: string;
   readonly maxConcurrent: number;
+  /** Maximum jobs waiting for a slot; submit() throws QueueFullError beyond it. */
+  readonly maxQueued?: number;
+  /** Maximum runtime of a job process before it is killed and marked failed. */
+  readonly timeoutMs?: number;
   /** Milliseconds to keep job state after completion. Use -1 to disable cleanup. */
   readonly cleanupDelayMs?: number;
   readonly io?: Partial<ScoringJobManagerIO>;
@@ -58,6 +69,7 @@ interface Job {
   status: ScoringJobStatus;
   error?: string;
   process?: ChildProcess;
+  timer?: ReturnType<typeof setTimeout>;
   slotReleased: boolean;
 }
 
@@ -73,17 +85,33 @@ export class ScoringJobManager {
   private runningCount = 0;
   private readonly queue: string[] = [];
   private readonly cleanupDelayMs: number;
+  private readonly maxQueued: number;
+  private readonly timeoutMs: number;
+  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  private pendingSubmits = 0;
 
   constructor(config: ScoringJobManagerConfig) {
     this.config = config;
     this.io = { ...defaultIO, ...config.io };
     this.cleanupDelayMs = config.cleanupDelayMs ?? 5 * 60 * 1000;
+    this.maxQueued = config.maxQueued ?? DEFAULT_MAX_QUEUED;
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
   async submit(request: ScoringRequest): Promise<string> {
+    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
+    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+      throw new QueueFullError();
+    }
+
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
-    await this.io.mkdir(jobDir, { recursive: true });
+    this.pendingSubmits++;
+    try {
+      await this.io.mkdir(jobDir, { recursive: true });
+    } finally {
+      this.pendingSubmits--;
+    }
 
     const job: Job = {
       id: jobId,
@@ -118,6 +146,7 @@ export class ScoringJobManager {
     if (!job) return false;
     if (job.status !== 'queued' && job.status !== 'running') return false;
 
+    clearTimeout(job.timer);
     if (job.process && !job.process.killed) {
       job.process.kill('SIGTERM');
     }
@@ -174,13 +203,17 @@ export class ScoringJobManager {
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       job.process = child;
+      job.timer = setTimeout(() => this.timeOut(job), this.timeoutMs);
+      job.timer.unref?.();
 
       await new Promise<void>((resolve) => {
         child.on('close', (code) => {
+          clearTimeout(job.timer);
           this.releaseSlot(job);
-          if (code === 0) {
+          // Cancelled or timed-out jobs already have their final status
+          if (job.status === 'running' && code === 0) {
             job.status = 'completed';
-          } else if (job.status !== 'cancelled') {
+          } else if (job.status === 'running') {
             job.status = 'failed';
             job.error = `Scoring process exited with code ${code ?? 'null'}`;
           }
@@ -189,8 +222,9 @@ export class ScoringJobManager {
         });
 
         child.on('error', (err) => {
+          clearTimeout(job.timer);
           this.releaseSlot(job);
-          if (job.status !== 'cancelled') {
+          if (job.status === 'running') {
             job.status = 'failed';
             job.error = err.message;
           }
@@ -204,6 +238,14 @@ export class ScoringJobManager {
       job.error = err instanceof Error ? err.message : String(err);
       this.scheduleCleanup(job.id);
     }
+  }
+
+  /** Mark a still-running job failed and kill it; its close handler releases the slot. */
+  private timeOut(job: Job): void {
+    if (job.status !== 'running' || !job.process) return;
+    job.status = 'failed';
+    job.error = TIMEOUT_ERROR;
+    killWithGrace(job.process);
   }
 
   private releaseSlot(job: Job): void {

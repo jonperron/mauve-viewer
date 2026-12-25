@@ -93,6 +93,8 @@ paths:
                   summary: Unsupported sequence format
                   value:
                     error: "Invalid sequence format: xyz"
+        "429":
+          $ref: "#/components/responses/QueueFull"
 
   /api/align/{jobId}/status:
     get:
@@ -250,6 +252,8 @@ paths:
                   summary: Non-numeric maxIterations
                   value:
                     error: maxIterations must be a number
+        "429":
+          $ref: "#/components/responses/QueueFull"
 
   /api/reorder/{jobId}/status:
     get:
@@ -374,6 +378,8 @@ paths:
                   summary: Non-positive weight value
                   value:
                     error: "options.weight: must be a positive number"
+        "429":
+          $ref: "#/components/responses/QueueFull"
 
   /api/score/{jobId}/status:
     get:
@@ -451,6 +457,17 @@ paths:
                 error: Result not available
 
 components:
+  responses:
+    QueueFull:
+      description: >
+        The server's job queue is full (all concurrent slots busy and
+        `MAUVE_MAX_QUEUED` jobs already waiting). No job is created; retry later.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: "Server is busy: too many queued jobs, try again later"
   parameters:
     jobId:
       name: jobId
@@ -653,7 +670,9 @@ components:
           example: "Anchoring with seed weight 15..."
         error:
           type: string
-          description: Error message if the job failed.
+          description: >
+            Error message if the job failed. `Job exceeded time limit` when the
+            process ran longer than `MAUVE_JOB_TIMEOUT_MS` and was killed.
           example: "Process exited with code 1"
 
     AlignmentProgressEvent:
@@ -761,7 +780,9 @@ components:
           example: 15
         error:
           type: string
-          description: Error message if the job failed.
+          description: >
+            Error message if the job failed. `Job exceeded time limit` when the
+            process ran longer than `MAUVE_JOB_TIMEOUT_MS` and was killed.
           example: "Process exited with code 1"
 
     ReorderResult:
@@ -873,7 +894,9 @@ components:
           $ref: "#/components/schemas/ScoringJobStatus"
         error:
           type: string
-          description: Error message if the job failed.
+          description: >
+            Error message if the job failed. `Job exceeded time limit` when the
+            process ran longer than `MAUVE_JOB_TIMEOUT_MS` and was killed.
           example: "Scoring process exited with code 1"
 
     ScoringResult:
