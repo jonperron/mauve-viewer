@@ -3,6 +3,59 @@ import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
 import { QueueFullError } from '../job-limits.js';
 
+const VALID_FORMATS = ['fasta', 'genbank', 'embl', 'raw'];
+/** Seed weight bounds of the legacy AlignFrame seed length slider (3–21). */
+const MIN_SEED_WEIGHT = 3;
+const MAX_SEED_WEIGHT = 21;
+const NUMERIC_PARAMS = ['minLcbWeight', 'islandSize', 'backboneSize', 'maxBackboneGap'] as const;
+const BOOLEAN_PARAMS = [
+  'collinear', 'fullAlignment', 'extendLcbs',
+  'seedFamilies', 'iterativeRefinement', 'sumOfPairsScoring',
+] as const;
+
+function validateSequence(seq: unknown, index: number): string | null {
+  if (!seq || typeof seq !== 'object') {
+    return `sequences[${index}]: must be an object`;
+  }
+  const s = seq as Record<string, unknown>;
+  if (!s['name'] || !s['content'] || !s['format']) {
+    return 'Each sequence must have name, content, and format';
+  }
+  if (typeof s['name'] !== 'string') {
+    return `sequences[${index}].name: must be a string`;
+  }
+  if (typeof s['content'] !== 'string') {
+    return `sequences[${index}].content: must be a string`;
+  }
+  if (typeof s['format'] !== 'string' || !VALID_FORMATS.includes(s['format'])) {
+    return `Invalid sequence format: ${String(s['format'])}`;
+  }
+  return null;
+}
+
+function validateParams(params: Readonly<Record<string, unknown>>): string | null {
+  const seedWeight = params['seedWeight'];
+  const validSeedWeight = seedWeight === 'auto' || (
+    typeof seedWeight === 'number' && Number.isInteger(seedWeight) &&
+    seedWeight >= MIN_SEED_WEIGHT && seedWeight <= MAX_SEED_WEIGHT
+  );
+  if (!validSeedWeight) {
+    return `params.seedWeight: must be 'auto' or an integer between ${MIN_SEED_WEIGHT} and ${MAX_SEED_WEIGHT}`;
+  }
+  for (const key of NUMERIC_PARAMS) {
+    const value = params[key];
+    if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value >= 0)) {
+      return `params.${key}: must be a non-negative integer`;
+    }
+  }
+  for (const key of BOOLEAN_PARAMS) {
+    if (params[key] !== undefined && typeof params[key] !== 'boolean') {
+      return `params.${key}: must be a boolean`;
+    }
+  }
+  return null;
+}
+
 export function registerAlignmentRoutes(
   app: FastifyInstance,
   jobManager: JobManager,
@@ -24,14 +77,16 @@ export function registerAlignmentRoutes(
       return reply.status(400).send({ error: 'Invalid algorithm' });
     }
 
-    const validFormats = ['fasta', 'genbank', 'embl', 'raw'];
-    for (const seq of body.sequences) {
-      if (!seq.name || !seq.content || !seq.format) {
-        return reply.status(400).send({ error: 'Each sequence must have name, content, and format' });
+    for (const [index, seq] of body.sequences.entries()) {
+      const seqError = validateSequence(seq, index);
+      if (seqError) {
+        return reply.status(400).send({ error: seqError });
       }
-      if (!validFormats.includes(seq.format)) {
-        return reply.status(400).send({ error: `Invalid sequence format: ${seq.format}` });
-      }
+    }
+
+    const paramsError = validateParams({ ...body.params });
+    if (paramsError) {
+      return reply.status(400).send({ error: paramsError });
     }
 
     let jobId: string;

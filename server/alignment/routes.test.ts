@@ -138,6 +138,89 @@ describe('POST /api/align', () => {
   });
 });
 
+describe('POST /api/align input validation', () => {
+  const sequences = [
+    { name: 'a.fasta', content: '>a\nATCG', format: 'fasta' },
+    { name: 'b.fasta', content: '>b\nGCTA', format: 'fasta' },
+  ];
+  const progressiveParams = {
+    algorithm: 'progressiveMauve',
+    seedWeight: 'auto',
+    collinear: false,
+    fullAlignment: true,
+    seedFamilies: false,
+    iterativeRefinement: true,
+    sumOfPairsScoring: true,
+  };
+  const mauveAlignerParams = {
+    algorithm: 'mauveAligner',
+    seedWeight: 15,
+    minLcbWeight: 200,
+    collinear: false,
+    fullAlignment: true,
+    extendLcbs: true,
+    islandSize: 50,
+    backboneSize: 50,
+    maxBackboneGap: 50,
+  };
+
+  function post(payload: unknown) {
+    return app.inject({ method: 'POST', url: '/api/align', payload: payload as object });
+  }
+
+  it.each([
+    ['non-object sequence', [sequences[0], 'oops'], 'sequences[1]: must be an object'],
+    ['non-string name', [sequences[0], { ...sequences[1], name: 42 }], 'sequences[1].name: must be a string'],
+    ['non-string content', [sequences[0], { ...sequences[1], content: ['ATCG'] }], 'sequences[1].content: must be a string'],
+    ['non-string format', [sequences[0], { ...sequences[1], format: 7 }], 'Invalid sequence format: 7'],
+  ])('rejects %s', async (_label, seqs, error) => {
+    const response = await post({ sequences: seqs, params: progressiveParams });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error });
+  });
+
+  const seedError = "params.seedWeight: must be 'auto' or an integer between 3 and 21";
+  it.each([
+    ['missing seedWeight', { seedWeight: undefined }, seedError],
+    ['seedWeight below 3', { seedWeight: 2 }, seedError],
+    ['seedWeight above 21', { seedWeight: 22 }, seedError],
+    ['non-integer seedWeight', { seedWeight: 11.5 }, seedError],
+    ['string seedWeight', { seedWeight: '15' }, seedError],
+    ['negative minLcbWeight', { minLcbWeight: -1 }, 'params.minLcbWeight: must be a non-negative integer'],
+    ['string minLcbWeight', { minLcbWeight: '1; rm -rf /' }, 'params.minLcbWeight: must be a non-negative integer'],
+    ['non-integer islandSize', { islandSize: 1.5 }, 'params.islandSize: must be a non-negative integer'],
+    ['string backboneSize', { backboneSize: '50' }, 'params.backboneSize: must be a non-negative integer'],
+    ['null maxBackboneGap', { maxBackboneGap: null }, 'params.maxBackboneGap: must be a non-negative integer'],
+    ['string collinear', { collinear: 'true' }, 'params.collinear: must be a boolean'],
+    ['numeric fullAlignment', { fullAlignment: 1 }, 'params.fullAlignment: must be a boolean'],
+    ['string extendLcbs', { extendLcbs: 'no' }, 'params.extendLcbs: must be a boolean'],
+  ])('rejects mauveAligner with %s', async (_label, override, error) => {
+    const response = await post({ sequences, params: { ...mauveAlignerParams, ...override } });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error });
+  });
+
+  it.each([
+    ['string seedFamilies', { seedFamilies: 'yes' }, 'params.seedFamilies: must be a boolean'],
+    ['null iterativeRefinement', { iterativeRefinement: null }, 'params.iterativeRefinement: must be a boolean'],
+    ['numeric sumOfPairsScoring', { sumOfPairsScoring: 0 }, 'params.sumOfPairsScoring: must be a boolean'],
+  ])('rejects progressiveMauve with %s', async (_label, override, error) => {
+    const response = await post({ sequences, params: { ...progressiveParams, ...override } });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error });
+  });
+
+  it.each([
+    ['mauveAligner', mauveAlignerParams],
+    ['progressiveMauve', { ...progressiveParams, seedWeight: 3, minLcbWeight: 0 }],
+  ])('accepts a valid %s request', async (_label, params) => {
+    const submit = vi.spyOn(jobManager, 'submit').mockResolvedValue('job-ok');
+    const response = await post({ sequences, params });
+    expect(response.statusCode).toBe(201);
+    expect(submit).toHaveBeenCalledOnce();
+  });
+});
+
 describe('GET /api/align/:jobId/status', () => {
   it('returns 404 for unknown job', async () => {
     const response = await app.inject({
