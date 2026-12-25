@@ -25,5 +25,9 @@ COPY --from=build /app/dist ./dist
 COPY bin/linux-x64/ ./bin/linux-x64/
 RUN chmod +x ./bin/linux-x64/mauveAligner ./bin/linux-x64/progressiveMauve
 COPY package.json ./
+# Run unprivileged: app files stay root-owned (read-only to the app); only job dirs are writable.
+RUN mkdir -p dist/.mauve-jobs dist/.mauve-reorder-jobs \
+    && chown node:node dist/.mauve-jobs dist/.mauve-reorder-jobs
+USER node
 EXPOSE 3000
 CMD ["node", "dist/server/index.js"]

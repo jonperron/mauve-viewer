@@ -50,7 +50,7 @@ A `Dockerfile` is included. Pre-built images are available from the [container r
 
 ```bash
 docker pull ghcr.io/jonperron/mauve-viewer
-docker run -p 8080:80 ghcr.io/jonperron/mauve-viewer
+docker run -p 8080:3000 ghcr.io/jonperron/mauve-viewer
 ```
 
 ## Documentation
