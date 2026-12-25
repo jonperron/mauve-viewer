@@ -19,6 +19,13 @@ import type {
   ReorderResult,
 } from './types.js';
 import { buildContigOrdererCommand } from './command-builder.js';
+import {
+  DEFAULT_JOB_TIMEOUT_MS,
+  DEFAULT_MAX_QUEUED,
+  QueueFullError,
+  TIMEOUT_ERROR,
+  killWithGrace,
+} from '../job-limits.js';
 
 /** Minimum allowed maxIterations value */
 const MIN_ITERATIONS = 1;
@@ -59,6 +66,10 @@ export interface ReorderJobManagerConfig {
   /** Directory where job working directories are created */
   readonly workDir: string;
   readonly maxConcurrent: number;
+  /** Maximum jobs waiting for a slot; submit() throws QueueFullError beyond it. */
+  readonly maxQueued?: number;
+  /** Maximum runtime of a job process before it is killed and marked failed. */
+  readonly timeoutMs?: number;
   /** Milliseconds to keep job state after completion. Use -1 to disable cleanup. */
   readonly cleanupDelayMs?: number;
   readonly io?: Partial<ReorderJobManagerIO>;
@@ -73,6 +84,7 @@ interface Job {
   iteration: number;
   error?: string;
   process?: ChildProcess;
+  timer?: ReturnType<typeof setTimeout>;
   slotReleased: boolean;
 }
 
@@ -97,17 +109,33 @@ export class ReorderJobManager {
   private runningCount = 0;
   private readonly queue: string[] = [];
   private readonly cleanupDelayMs: number;
+  private readonly maxQueued: number;
+  private readonly timeoutMs: number;
+  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  private pendingSubmits = 0;
 
   constructor(config: ReorderJobManagerConfig) {
     this.config = config;
     this.io = { ...defaultIO, ...config.io };
     this.cleanupDelayMs = config.cleanupDelayMs ?? 5 * 60 * 1000;
+    this.maxQueued = config.maxQueued ?? DEFAULT_MAX_QUEUED;
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
   async submit(request: ReorderRequest): Promise<string> {
+    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
+    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+      throw new QueueFullError();
+    }
+
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
-    await this.io.mkdir(jobDir, { recursive: true });
+    this.pendingSubmits++;
+    try {
+      await this.io.mkdir(jobDir, { recursive: true });
+    } finally {
+      this.pendingSubmits--;
+    }
 
     const maxIterations = clampIterations(request.maxIterations);
 
@@ -148,6 +176,7 @@ export class ReorderJobManager {
     if (!job) return false;
     if (job.status !== 'queued' && job.status !== 'running') return false;
 
+    clearTimeout(job.timer);
     if (job.process && !job.process.killed) {
       job.process.kill('SIGTERM');
     }
@@ -217,6 +246,8 @@ export class ReorderJobManager {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       job.process = proc;
+      job.timer = setTimeout(() => this.timeOut(job), this.timeoutMs);
+      job.timer.unref?.();
 
       const handleOutput = (chunk: Buffer): void => {
         const text = chunk.toString('utf-8');
@@ -233,9 +264,11 @@ export class ReorderJobManager {
       proc.stderr?.on('data', handleOutput);
 
       proc.on('close', (code) => {
+        clearTimeout(job.timer);
         this.releaseRunningSlot(job);
 
-        if (job.status !== 'cancelled') {
+        // Cancelled or timed-out jobs already have their final status
+        if (job.status === 'running') {
           if (code === 0) {
             job.status = 'completed';
           } else {
@@ -249,9 +282,12 @@ export class ReorderJobManager {
       });
 
       proc.on('error', (err) => {
+        clearTimeout(job.timer);
         this.releaseRunningSlot(job);
-        job.status = 'failed';
-        job.error = err.message;
+        if (job.status === 'running') {
+          job.status = 'failed';
+          job.error = err.message;
+        }
         this.processQueue();
         this.scheduleCleanup(job.id);
       });
@@ -316,6 +352,14 @@ export class ReorderJobManager {
     } catch {
       return 1;
     }
+  }
+
+  /** Mark a still-running job failed and kill it; its close handler releases the slot. */
+  private timeOut(job: Job): void {
+    if (job.status !== 'running' || !job.process) return;
+    job.status = 'failed';
+    job.error = TIMEOUT_ERROR;
+    killWithGrace(job.process);
   }
 
   private processQueue(): void {

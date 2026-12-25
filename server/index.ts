@@ -19,6 +19,15 @@ const MAX_CONCURRENT = Number(process.env.MAUVE_MAX_CONCURRENT ?? 2);
 if (!Number.isInteger(MAX_CONCURRENT) || MAX_CONCURRENT < 1) {
   throw new RangeError(`Invalid MAUVE_MAX_CONCURRENT: ${process.env.MAUVE_MAX_CONCURRENT}`);
 }
+const MAX_QUEUED = Number(process.env.MAUVE_MAX_QUEUED ?? 20);
+if (!Number.isInteger(MAX_QUEUED) || MAX_QUEUED < 0) {
+  throw new RangeError(`Invalid MAUVE_MAX_QUEUED: ${process.env.MAUVE_MAX_QUEUED}`);
+}
+const JOB_TIMEOUT_MS = Number(process.env.MAUVE_JOB_TIMEOUT_MS ?? 2 * 60 * 60 * 1000);
+// setTimeout overflows above 2^31-1 ms and would fire immediately
+if (!Number.isInteger(JOB_TIMEOUT_MS) || JOB_TIMEOUT_MS < 1 || JOB_TIMEOUT_MS > 2 ** 31 - 1) {
+  throw new RangeError(`Invalid MAUVE_JOB_TIMEOUT_MS: ${process.env.MAUVE_JOB_TIMEOUT_MS}`);
+}
 
 const MAUVE_JAR = process.env.MAUVE_JAR;
 const REORDER_WORK_DIR = process.env.MAUVE_REORDER_WORK_DIR
@@ -37,12 +46,16 @@ const app = buildApp({
     binaryDir: BINARY_DIR,
     workDir: WORK_DIR,
     maxConcurrent: MAX_CONCURRENT,
+    maxQueued: MAX_QUEUED,
+    timeoutMs: JOB_TIMEOUT_MS,
   },
   contigReorder: MAUVE_JAR
     ? {
         jarPath: MAUVE_JAR,
         workDir: REORDER_WORK_DIR,
         maxConcurrent: REORDER_MAX_CONCURRENT,
+        maxQueued: MAX_QUEUED,
+        timeoutMs: JOB_TIMEOUT_MS,
       }
     : undefined,
 });

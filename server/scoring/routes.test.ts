@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerScoringRoutes } from './routes.js';
 import { ScoringJobManager } from './job-manager.js';
+import { QueueFullError } from '../job-limits.js';
 
 let app: FastifyInstance;
 let jobManager: ScoringJobManager;
@@ -115,6 +116,19 @@ describe('POST /api/score', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json().error).toMatch(/options/i);
+  });
+
+  it('returns 429 when the job queue is full', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new QueueFullError());
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      payload: validBody,
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(response.json().error).toMatch(/too many queued jobs/i);
   });
 
   it('returns 201 with jobId for valid minimal request', async () => {

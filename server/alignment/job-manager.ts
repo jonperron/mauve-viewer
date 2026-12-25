@@ -14,6 +14,13 @@ import type {
   AlignmentRequest,
 } from './types.js';
 import { buildCommand } from './command-builder.js';
+import {
+  DEFAULT_JOB_TIMEOUT_MS,
+  DEFAULT_MAX_QUEUED,
+  QueueFullError,
+  TIMEOUT_ERROR,
+  killWithGrace,
+} from '../job-limits.js';
 
 /** I/O functions injected for testability. Defaults to Node.js built-ins. */
 export interface JobManagerIO {
@@ -36,6 +43,10 @@ export interface JobManagerConfig {
   readonly binaryDir: string;
   readonly workDir: string;
   readonly maxConcurrent: number;
+  /** Maximum jobs waiting for a slot; submit() throws QueueFullError beyond it. */
+  readonly maxQueued?: number;
+  /** Maximum runtime of a job process before it is killed and marked failed. */
+  readonly timeoutMs?: number;
   readonly cleanupDelayMs?: number;
   readonly io?: Partial<JobManagerIO>;
 }
@@ -48,6 +59,7 @@ interface Job {
   progress: string;
   error?: string;
   process?: ChildProcess;
+  timer?: ReturnType<typeof setTimeout>;
   slotReleased: boolean;
   readonly listeners: Set<(event: AlignmentProgressEvent) => void>;
 }
@@ -59,17 +71,33 @@ export class JobManager {
   private runningCount = 0;
   private readonly queue: string[] = [];
   private readonly cleanupDelayMs: number;
+  private readonly maxQueued: number;
+  private readonly timeoutMs: number;
+  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
+  private pendingSubmits = 0;
 
   constructor(config: JobManagerConfig) {
     this.config = config;
     this.io = { ...defaultIO, ...config.io };
     this.cleanupDelayMs = config.cleanupDelayMs ?? 5 * 60 * 1000;
+    this.maxQueued = config.maxQueued ?? DEFAULT_MAX_QUEUED;
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
   async submit(request: AlignmentRequest): Promise<string> {
+    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
+    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+      throw new QueueFullError();
+    }
+
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
-    await this.io.mkdir(jobDir, { recursive: true });
+    this.pendingSubmits++;
+    try {
+      await this.io.mkdir(jobDir, { recursive: true });
+    } finally {
+      this.pendingSubmits--;
+    }
 
     const job: Job = {
       id: jobId,
@@ -107,6 +135,7 @@ export class JobManager {
     if (!job) return false;
     if (job.status !== 'queued' && job.status !== 'running') return false;
 
+    clearTimeout(job.timer);
     if (job.process && !job.process.killed) {
       job.process.kill('SIGTERM');
     }
@@ -191,6 +220,8 @@ export class JobManager {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       job.process = proc;
+      job.timer = setTimeout(() => this.timeOut(job), this.timeoutMs);
+      job.timer.unref?.();
 
       proc.stdout?.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf-8').trim();
@@ -209,10 +240,11 @@ export class JobManager {
       });
 
       proc.on('close', (code) => {
+        clearTimeout(job.timer);
         this.releaseRunningSlot(job);
 
-        if (job.status === 'cancelled') {
-          // Already handled
+        if (job.status !== 'running') {
+          // Cancelled or timed out — already handled
         } else if (code === 0) {
           job.status = 'completed';
           this.broadcast(job, { jobId: job.id, type: 'completed' });
@@ -231,14 +263,17 @@ export class JobManager {
       });
 
       proc.on('error', (err) => {
+        clearTimeout(job.timer);
         this.releaseRunningSlot(job);
-        job.status = 'failed';
-        job.error = err.message;
-        this.broadcast(job, {
-          jobId: job.id,
-          type: 'failed',
-          message: err.message,
-        });
+        if (job.status === 'running') {
+          job.status = 'failed';
+          job.error = err.message;
+          this.broadcast(job, {
+            jobId: job.id,
+            type: 'failed',
+            message: err.message,
+          });
+        }
         this.processQueue();
         this.scheduleCleanup(job.id);
       });
@@ -254,6 +289,15 @@ export class JobManager {
       this.processQueue();
       this.scheduleCleanup(job.id);
     }
+  }
+
+  /** Mark a still-running job failed and kill it; its close handler releases the slot. */
+  private timeOut(job: Job): void {
+    if (job.status !== 'running' || !job.process) return;
+    job.status = 'failed';
+    job.error = TIMEOUT_ERROR;
+    this.broadcast(job, { jobId: job.id, type: 'failed', message: job.error });
+    killWithGrace(job.process);
   }
 
   private processQueue(): void {

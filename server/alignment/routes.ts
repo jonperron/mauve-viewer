@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
+import { QueueFullError } from '../job-limits.js';
 
 export function registerAlignmentRoutes(
   app: FastifyInstance,
@@ -33,7 +34,15 @@ export function registerAlignmentRoutes(
       }
     }
 
-    const jobId = await jobManager.submit(body);
+    let jobId: string;
+    try {
+      jobId = await jobManager.submit(body);
+    } catch (err) {
+      if (err instanceof QueueFullError) {
+        return reply.status(429).send({ error: err.message });
+      }
+      throw err;
+    }
     return reply.status(201).send({ jobId, status: 'queued' });
   });
 

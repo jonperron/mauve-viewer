@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ReorderJobManager } from './job-manager.js';
 import type { ReorderRequest } from './types.js';
+import { QueueFullError } from '../job-limits.js';
 
 const VALID_FORMATS = new Set(['fasta', 'genbank']);
 
@@ -59,7 +60,15 @@ export function registerReorderRoutes(
       return reply.status(400).send({ error: 'maxIterations must be a number' });
     }
 
-    const jobId = await jobManager.submit(body);
+    let jobId: string;
+    try {
+      jobId = await jobManager.submit(body);
+    } catch (err) {
+      if (err instanceof QueueFullError) {
+        return reply.status(429).send({ error: err.message });
+      }
+      throw err;
+    }
     return reply.status(201).send({ jobId, status: 'queued' });
   });
 

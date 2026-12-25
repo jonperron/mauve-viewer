@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { ReorderJobManager, type ReorderJobManagerIO } from './job-manager.js';
+import { QueueFullError } from '../job-limits.js';
 import type { ReorderRequest } from './types.js';
 
 function createMockProcess(): EventEmitter & {
@@ -274,5 +275,73 @@ describe('ReorderJobManager.getResult', () => {
     const result = await manager.getResult(jobId);
     expect(result?.sequence).toBe('>draft_reordered\nGCTA');
     expect(result?.contigsTab).toBe('tab-content');
+  });
+});
+
+describe('ReorderJobManager limits', () => {
+  function limitedManager(): ReorderJobManager {
+    return new ReorderJobManager({
+      jarPath: '/opt/mauve/Mauve.jar',
+      workDir: '/tmp/reorder-test-jobs',
+      maxConcurrent: 1,
+      maxQueued: 1,
+      timeoutMs: 1000,
+      cleanupDelayMs: -1,
+      io,
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('rejects with QueueFullError without creating a job dir when the queue is full', async () => {
+    const m = limitedManager();
+    io.spawn.mockReturnValue(createMockProcess() as never);
+    await m.submit(validRequest); // running
+    await m.submit(validRequest); // queued
+    vi.mocked(io.mkdir).mockClear();
+
+    await expect(m.submit(validRequest)).rejects.toBeInstanceOf(QueueFullError);
+    expect(io.mkdir).not.toHaveBeenCalled();
+  });
+
+  it('kills a job that exceeds the time limit, fails it and starts the next one', async () => {
+    vi.useFakeTimers();
+    const m = limitedManager();
+    const first = createMockProcess();
+    const second = createMockProcess();
+    io.spawn.mockReturnValueOnce(first as never).mockReturnValueOnce(second as never);
+    const id1 = await m.submit(validRequest);
+    const id2 = await m.submit(validRequest);
+
+    vi.advanceTimersByTime(1000);
+    expect(first.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(m.getStatus(id1)).toMatchObject({ status: 'failed', error: 'Job exceeded time limit' });
+    expect(m.getStatus(id2)?.status).toBe('queued');
+
+    vi.advanceTimersByTime(5000);
+    expect(first.kill).toHaveBeenCalledWith('SIGKILL');
+
+    first.emit('close', null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.getStatus(id1)).toMatchObject({ status: 'failed', error: 'Job exceeded time limit' });
+    expect(m.getStatus(id2)?.status).toBe('running');
+    expect(io.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the timer when the job completes normally', async () => {
+    vi.useFakeTimers();
+    const m = limitedManager();
+    const proc = createMockProcess();
+    io.spawn.mockReturnValue(proc as never);
+    const id = await m.submit(validRequest);
+
+    proc.emit('close', 0);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10_000);
+
+    expect(proc.kill).not.toHaveBeenCalled();
+    expect(m.getStatus(id)?.status).toBe('completed');
   });
 });
