@@ -67,7 +67,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/AlignmentJobCreated"
         "400":
-          description: Invalid request — missing or malformed fields.
+          description: >
+            Invalid request — missing or malformed fields. Sequence `name` and
+            `content` must be non-empty strings; `seedWeight` must be `auto` or
+            an integer from 3 to 21; `minLcbWeight`, `islandSize`, `backboneSize`
+            and `maxBackboneGap` must be integers from 0 to 2147483647 when present;
+            boolean parameters must be JSON booleans when present.
           content:
             application/json:
               schema:
@@ -93,6 +98,22 @@ paths:
                   summary: Unsupported sequence format
                   value:
                     error: "Invalid sequence format: xyz"
+                nonStringSeqField:
+                  summary: Sequence name or content is not a string
+                  value:
+                    error: "sequences[1].name: must be a string"
+                invalidSeedWeight:
+                  summary: Seed weight out of range or not an integer
+                  value:
+                    error: "params.seedWeight: must be 'auto' or an integer between 3 and 21"
+                invalidNumericParam:
+                  summary: Numeric parameter not an integer in range
+                  value:
+                    error: "params.minLcbWeight: must be an integer between 0 and 2147483647"
+                invalidBooleanParam:
+                  summary: Boolean parameter not a boolean
+                  value:
+                    error: "params.collinear: must be a boolean"
         "429":
           $ref: "#/components/responses/QueueFull"
 
@@ -520,22 +541,29 @@ components:
 
     BaseAlignmentParams:
       type: object
-      description: Parameters shared by all alignment algorithms.
-      required: [algorithm, seedWeight, collinear, fullAlignment]
+      description: >
+        Parameters shared by all alignment algorithms. Boolean flags are
+        optional; the server treats an omitted flag as `false`.
+      required: [algorithm, seedWeight]
       properties:
         algorithm:
           $ref: "#/components/schemas/AlignmentAlgorithm"
         seedWeight:
-          description: Seed weight for anchor detection. Use `auto` for automatic selection based on genome size.
+          description: >
+            Seed weight for anchor detection. Use `auto` for automatic selection
+            based on genome size, or an integer from 3 to 21 (the range of the
+            legacy Mauve seed weight slider).
           oneOf:
             - type: integer
-              minimum: 1
+              minimum: 3
+              maximum: 21
             - type: string
               enum: [auto]
           example: auto
         minLcbWeight:
-          type: number
+          type: integer
           minimum: 0
+          maximum: 2147483647
           description: Minimum LCB weight threshold. LCBs below this weight are discarded.
           example: 200
         collinear:
@@ -558,7 +586,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/BaseAlignmentParams"
         - type: object
-          required: [algorithm, extendLcbs]
+          required: [algorithm]
           properties:
             algorithm:
               type: string
@@ -569,17 +597,20 @@ components:
               example: true
             islandSize:
               type: integer
-              minimum: 1
+              minimum: 0
+              maximum: 2147483647
               description: Minimum island size for island detection.
               example: 50
             backboneSize:
               type: integer
-              minimum: 1
+              minimum: 0
+              maximum: 2147483647
               description: Minimum backbone segment size.
               example: 50
             maxBackboneGap:
               type: integer
               minimum: 0
+              maximum: 2147483647
               description: Maximum gap allowed within a backbone segment.
               example: 100
 
@@ -588,7 +619,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/BaseAlignmentParams"
         - type: object
-          required: [algorithm, seedFamilies, iterativeRefinement, sumOfPairsScoring]
+          required: [algorithm]
           properties:
             algorithm:
               type: string
