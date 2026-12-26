@@ -345,7 +345,7 @@ describe('GET /api/align/:jobId/progress (WebSocket)', () => {
 
 describe('POST /api/align — size limits', () => {
   const MiB = 1024 * 1024;
-  const params = { algorithm: 'progressiveMauve' };
+  const params = { algorithm: 'progressiveMauve', seedWeight: 'auto' };
   const seq = (content: string) => ({ name: 's.fasta', content, format: 'fasta' });
 
   it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
@@ -520,7 +520,7 @@ describe('POST /api/align — slot reservation', () => {
 describe('POST /api/align — job creation failure', () => {
   it('answers 500 without exposing server paths', async () => {
     vi.spyOn(jobManager, 'submit').mockRejectedValue(new Error("ENOSPC: no space left on device, write '/tmp/jobs/x/seq'"));
-    const response = await app.inject({ method: 'POST', url: '/api/align', payload: { sequences: [{ name: 'a.fasta', content: '>a\nA', format: 'fasta' }, { name: 'b.fasta', content: '>b\nC', format: 'fasta' }], params: { algorithm: 'progressiveMauve' } } });
+    const response = await app.inject({ method: 'POST', url: '/api/align', payload: { sequences: [{ name: 'a.fasta', content: '>a\nA', format: 'fasta' }, { name: 'b.fasta', content: '>b\nC', format: 'fasta' }], params: { algorithm: 'progressiveMauve', seedWeight: 'auto' } } });
 
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: 'Failed to create job' });
