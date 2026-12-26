@@ -313,3 +313,35 @@ function createWebSocketMock() {
 
   return { MockClass, constructorSpy, mockWs };
 }
+
+describe('submitAlignment — size errors', () => {
+  it('maps a 413 to the total-size message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 413,
+      json: async () => ({ error: 'Payload Too Large', message: 'Request body is too large' }),
+    }));
+
+    await expect(submitAlignment(config, sampleRequest)).rejects.toThrow('Files too large: maximum 128 MB in total');
+  });
+
+  it('maps an over-total 400 to the total-size message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'sequences: total content exceeds maximum allowed size' }),
+    }));
+
+    await expect(submitAlignment(config, sampleRequest)).rejects.toThrow('Files too large: maximum 128 MB in total');
+  });
+
+  it('maps an over-cap 400 to a file-too-large message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'sequences[0]: content exceeds maximum allowed size' }),
+    }));
+
+    await expect(submitAlignment(config, sampleRequest)).rejects.toThrow('File too large: maximum 50 MB per sequence');
+  });
+});

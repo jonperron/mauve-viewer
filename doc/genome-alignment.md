@@ -9,6 +9,7 @@ Genome alignment requires a server deployment with native Mauve binaries.
 - The server must expose alignment endpoints.
 - The host running the server must provide mauveAligner and progressiveMauve binaries.
 - You need at least 2 input sequences.
+- Each sequence file can be at most 50 MB, and all files together at most 128 MB. A typical bacterial genome is about 5 MB as FASTA and 10–15 MB as GenBank, so you can align about 8 GenBank bacterial genomes at once.
 
 Supported sequence formats in the alignment dialog:
 
@@ -29,7 +30,7 @@ Supported sequence formats in the alignment dialog:
 	- mauveAligner.
 5. Configure shared parameters.
 6. Configure algorithm-specific options.
-7. Click Align.
+7. Click Align. If the files are too large or the server cannot accept the job, the dialog stays open and shows the error below the sequence list.
 8. Follow progress in the Alignment Progress dialog.
 9. When the job completes, retrieve the XMFA (eXtended Multi-FastA) result and load it into the viewer.
 
@@ -80,6 +81,9 @@ If you cancel:
 | At least two sequences are required | Fewer than 2 sequences were submitted | Add one or more sequences |
 | Invalid algorithm | Unsupported algorithm value | Use progressiveMauve or mauveAligner |
 | Invalid sequence format | Unsupported format value | Switch format to fasta, genbank, embl, or raw |
+| File too large: maximum 50 MB per sequence | A sequence file is larger than 50 MB | Split the file or remove sequences you do not need |
+| Files too large: maximum 128 MB in total | All sequence files together are larger than 128 MB | Remove sequences until the total is 128 MB or less |
+| Server is busy: too many queued jobs, try again later | The server's job queue is full | Wait for running jobs to finish, then click Align again |
 | Result not available | Job is still running, failed, or cancelled | If running, wait for completion. If failed, adjust parameters or inputs and resubmit. If cancelled, submit again. |
 
 ## Related Guides

@@ -22,7 +22,10 @@ import { buildContigOrdererCommand } from './command-builder.js';
 import {
   DEFAULT_JOB_TIMEOUT_MS,
   DEFAULT_MAX_QUEUED,
+  InFlightSubmissions,
   QueueFullError,
+  settleAll,
+  type Reservation,
   TIMEOUT_ERROR,
   killWithGrace,
 } from '../job-limits.js';
@@ -77,7 +80,9 @@ export interface ReorderJobManagerConfig {
 
 interface Job {
   readonly id: string;
-  readonly request: ReorderRequest;
+  /** Sequence files written at submit; content is not kept in memory. */
+  readonly refPath: string;
+  readonly draftPath: string;
   readonly jobDir: string;
   readonly maxIterations: number;
   status: ReorderJobStatus;
@@ -111,8 +116,8 @@ export class ReorderJobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
-  private pendingSubmits = 0;
+  /** Reserved slots not yet a queued or running job (uploads in progress, dir being written). */
+  private readonly inFlight = new InFlightSubmissions();
 
   constructor(config: ReorderJobManagerConfig) {
     this.config = config;
@@ -122,26 +127,57 @@ export class ReorderJobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  async submit(request: ReorderRequest): Promise<string> {
-    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
-    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+  /** True when no slot is free: running + queued + reserved has reached maxConcurrent + maxQueued. */
+  isFull(): boolean {
+    const occupied = this.runningCount + this.queue.length + this.inFlight.size;
+    return occupied >= this.config.maxConcurrent + this.maxQueued;
+  }
+
+  /** Reserves a slot for a submission whose body is still arriving; undefined when full. */
+  reserve(): Reservation | undefined {
+    return this.isFull() ? undefined : this.inFlight.acquire();
+  }
+
+  /**
+   * Creates a job. Pass the reservation taken by reserve() for this request, or
+   * none to reserve here; either way it is released once the job is queued or
+   * running, or when submit() fails.
+   */
+  async submit(request: ReorderRequest, reservation?: Reservation): Promise<string> {
+    const slot = reservation ?? this.reserve();
+    if (!slot) {
       throw new QueueFullError();
     }
+    try {
+      return await this.createJob(request);
+    } finally {
+      slot.release();
+    }
+  }
 
+  private async createJob(request: ReorderRequest): Promise<string> {
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
-    this.pendingSubmits++;
+    const refPath = join(jobDir, sanitizeFilename(request.reference.name));
+    const draftPath = join(jobDir, sanitizeFilename(request.draft.name));
     try {
       await this.io.mkdir(jobDir, { recursive: true });
-    } finally {
-      this.pendingSubmits--;
+      await settleAll([
+        this.io.writeFile(refPath, request.reference.content, 'utf-8'),
+        this.io.writeFile(draftPath, request.draft.content, 'utf-8'),
+        this.io.mkdir(join(jobDir, 'output'), { recursive: true }),
+      ]);
+    } catch (err) {
+      await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     }
 
     const maxIterations = clampIterations(request.maxIterations);
 
     const job: Job = {
       id: jobId,
-      request,
+      refPath,
+      draftPath,
       jobDir,
       maxIterations,
       status: 'queued',
@@ -217,24 +253,13 @@ export class ReorderJobManager {
     job.status = 'running';
 
     try {
-      const refName = sanitizeFilename(job.request.reference.name);
-      const draftName = sanitizeFilename(job.request.draft.name);
-
-      const refPath = join(job.jobDir, refName);
-      const draftPath = join(job.jobDir, draftName);
       const outputDir = join(job.jobDir, 'output');
-
-      await Promise.all([
-        this.io.writeFile(refPath, job.request.reference.content, 'utf-8'),
-        this.io.writeFile(draftPath, job.request.draft.content, 'utf-8'),
-        this.io.mkdir(outputDir, { recursive: true }),
-      ]);
 
       const cmd = buildContigOrdererCommand({
         jarPath: this.config.jarPath,
         outputDir,
-        referenceFile: refPath,
-        draftFile: draftPath,
+        referenceFile: job.refPath,
+        draftFile: job.draftPath,
         maxIterations: job.maxIterations,
       });
 

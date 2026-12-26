@@ -199,3 +199,25 @@ describe('getReorderResult', () => {
     await expect(getReorderResult(config, 'bad')).rejects.toThrow('Result not available');
   });
 });
+
+describe('submitReorder — size errors', () => {
+  it('maps a 413 to a file-too-large message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 413,
+      json: async () => ({ error: 'Payload Too Large', message: 'Request body is too large' }),
+    }));
+
+    await expect(submitReorder(config, validRequest)).rejects.toThrow('File too large: maximum 10 MB per sequence');
+  });
+
+  it('maps an over-cap 400 to a file-too-large message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'draft: content exceeds maximum allowed size' }),
+    }));
+
+    await expect(submitReorder(config, validRequest)).rejects.toThrow('File too large: maximum 10 MB per sequence');
+  });
+});

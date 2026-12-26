@@ -597,4 +597,105 @@ describe('createAlignmentDialog', () => {
     const formatSelect = container.querySelector('.align-seq-format') as HTMLSelectElement;
     expect(formatSelect.value).toBe('fasta');
   });
+
+  it('blocks confirm and shows an error when a sequence exceeds the size cap', () => {
+    const onConfirm = vi.fn();
+    const big: LoadedSequence = { name: 'big.fasta', content: 'A'.repeat(50 * 1024 * 1024 + 1), format: 'fasta' };
+    createAlignmentDialog(container, [makeFastaSequence('a.fasta'), big], onConfirm);
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.querySelector('.align-error-msg')?.textContent).toBe('File too large: maximum 50 MB per sequence');
+  });
+
+  it('blocks confirm when the total size exceeds the cap', () => {
+    const onConfirm = vi.fn();
+    const part = 'A'.repeat(45 * 1024 * 1024);
+    const three = ['a', 'b', 'c'].map((n): LoadedSequence => ({ name: `${n}.fasta`, content: part, format: 'fasta' }));
+    createAlignmentDialog(container, three, onConfirm);
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.querySelector('.align-error-msg')?.textContent).toBe('Files too large: maximum 128 MB in total');
+  });
+
+  it('stays open and shows the submit error inline when onConfirm rejects', async () => {
+    const onConfirm = vi.fn().mockRejectedValue(new Error('Server is busy: too many queued jobs, try again later'));
+    createAlignmentDialog(container, twoSequences(), onConfirm);
+
+    const btn = container.querySelector('.align-submit-btn') as HTMLButtonElement;
+    btn.click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(container.querySelector('dialog')).not.toBeNull();
+    const errorMsg = container.querySelector('.align-error-msg') as HTMLParagraphElement;
+    expect(errorMsg.textContent).toBe('Server is busy: too many queued jobs, try again later');
+    expect(errorMsg.style.display).not.toBe('none');
+    expect(btn.disabled).toBe(false);
+  });
+
+  it('closes once onConfirm resolves', async () => {
+    createAlignmentDialog(container, twoSequences(), vi.fn().mockResolvedValue(undefined));
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+    expect(container.querySelector('dialog')).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(container.querySelector('dialog')).toBeNull();
+  });
+
+  it('clears the inline error when the sequence list changes', async () => {
+    const onConfirm = vi.fn().mockRejectedValue(new Error('boom'));
+    createAlignmentDialog(container, [...twoSequences(), makeFastaSequence('g3.fasta')], onConfirm);
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+    const errorMsg = container.querySelector('.align-error-msg') as HTMLParagraphElement;
+    expect(errorMsg.style.display).not.toBe('none');
+
+    (container.querySelector('.align-seq-remove') as HTMLButtonElement).click();
+
+    expect(errorMsg.style.display).toBe('none');
+  });
+
+  it('locks submit and the sequence list while the submission is pending', async () => {
+    let reject!: (err: Error) => void;
+    const onConfirm = vi.fn(() => new Promise<void>((_, r) => { reject = r; }));
+    createAlignmentDialog(container, [...twoSequences(), makeFastaSequence('g3.fasta')], onConfirm);
+    const btn = container.querySelector('.align-submit-btn') as HTMLButtonElement;
+
+    btn.click();
+    (container.querySelector('.align-seq-remove') as HTMLButtonElement).click();
+    btn.click();
+
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(btn.disabled).toBe(true);
+    expect(container.querySelectorAll('.align-seq-item')).toHaveLength(3);
+    expect((container.querySelector('.align-seq-file-input') as HTMLInputElement).disabled).toBe(true);
+
+    reject(new Error('boom'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(btn.disabled).toBe(false);
+    expect((container.querySelector('.align-seq-remove') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('aborts the signal and shows no error when cancelled during a pending submission', async () => {
+    let reject!: (err: Error) => void;
+    let signal!: AbortSignal;
+    createAlignmentDialog(container, twoSequences(), (_result, s) => {
+      signal = s;
+      return new Promise<void>((_, r) => { reject = r; });
+    });
+
+    (container.querySelector('.align-submit-btn') as HTMLButtonElement).click();
+    (container.querySelector('.export-cancel-btn') as HTMLButtonElement).click();
+
+    expect(signal.aborted).toBe(true);
+    expect(container.querySelector('dialog')).toBeNull();
+    reject(new Error('aborted'));
+    await new Promise((r) => setTimeout(r, 0));
+  });
 });

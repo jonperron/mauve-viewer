@@ -1,7 +1,20 @@
 import type { FastifyInstance } from 'fastify';
 import type { JobManager } from './job-manager.js';
 import type { AlignmentRequest } from './types.js';
-import { QueueFullError } from '../job-limits.js';
+import { QueueFullError, submitSlotHooks } from '../job-limits.js';
+import { submitBodyLimit } from '../body-limit.js';
+
+/** Maximum allowed sequence content size in bytes (50 MiB, same as scoring) */
+const MAX_SEQUENCE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Maximum total content of all sequences in bytes (128 MiB). Legacy Mauve has no
+ * sequence-count limit; the real constraint is memory (peak ≈ 3.5× the body while
+ * parsing), so the cap is on bytes: 8 × 15 MB GenBank or 2 × 50 MB both fit.
+ */
+const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+
+const BODY_LIMIT = submitBodyLimit(MAX_TOTAL_BYTES, 1);
 
 const VALID_FORMATS = ['fasta', 'genbank', 'embl', 'raw'];
 /** Seed weight bounds of the legacy AlignFrame seed length slider (3–21). */
@@ -62,8 +75,10 @@ export function registerAlignmentRoutes(
   app: FastifyInstance,
   jobManager: JobManager,
 ): void {
+  const slots = submitSlotHooks(jobManager);
+
   /** POST /api/align — Submit a new alignment job */
-  app.post<{ Body: AlignmentRequest }>('/api/align', async (request, reply) => {
+  app.post<{ Body: AlignmentRequest }>('/api/align', { bodyLimit: BODY_LIMIT, ...slots.hooks }, async (request, reply) => {
     const body = request.body;
 
     if (!body?.sequences || !Array.isArray(body.sequences) || body.sequences.length < 2) {
@@ -91,14 +106,27 @@ export function registerAlignmentRoutes(
       return reply.status(400).send({ error: paramsError });
     }
 
+    const sizes = body.sequences.map((seq) =>
+      typeof seq.content === 'string' ? Buffer.byteLength(seq.content, 'utf-8') : 0,
+    );
+    const oversized = sizes.findIndex((size) => size > MAX_SEQUENCE_BYTES);
+    if (oversized !== -1) {
+      return reply.status(400).send({ error: `sequences[${oversized}]: content exceeds maximum allowed size` });
+    }
+    if (sizes.reduce((a, b) => a + b, 0) > MAX_TOTAL_BYTES) {
+      return reply.status(400).send({ error: 'sequences: total content exceeds maximum allowed size' });
+    }
+
     let jobId: string;
     try {
-      jobId = await jobManager.submit(body);
+      jobId = await jobManager.submit(body, slots.reservationFor(request));
     } catch (err) {
       if (err instanceof QueueFullError) {
         return reply.status(429).send({ error: err.message });
       }
-      throw err;
+      // Write errors carry server paths; log them, answer generically
+      request.log.error(err);
+      return reply.status(500).send({ error: 'Failed to create job' });
     }
     return reply.status(201).send({ jobId, status: 'queued' });
   });

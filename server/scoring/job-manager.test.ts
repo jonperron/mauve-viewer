@@ -29,7 +29,7 @@ const validRequest = {
 let io: ReturnType<typeof createMockIO>;
 let manager: ScoringJobManager;
 
-/** submit() resolves only once a started job finishes, so read job IDs from mkdir calls. */
+/** Read job IDs from mkdir calls, in submission order. */
 function jobId(index: number): string {
   return basename(vi.mocked(io.mkdir).mock.calls[index]![0] as string);
 }
@@ -105,5 +105,91 @@ describe('ScoringJobManager limits', () => {
 
     expect(proc.kill).not.toHaveBeenCalled();
     expect(manager.getStatus(jobId(0))?.status).toBe('completed');
+  });
+});
+
+describe('ScoringJobManager — sequence files written at submit', () => {
+  function queueOnlyManager(maxQueued = 1): ScoringJobManager {
+    // maxConcurrent 0 keeps every job queued, so no process is spawned
+    return new ScoringJobManager({ binaryDir: '/usr/local/bin', workDir: '/tmp/scoring-test-jobs', maxConcurrent: 0, maxQueued, cleanupDelayMs: -1, io });
+  }
+
+  it('writes the files at submit and keeps no sequence content on the job', async () => {
+    const queued = queueOnlyManager();
+    await queued.submit(validRequest);
+
+    expect(vi.mocked(io.writeFile).mock.calls.map((c) => c[1])).toEqual(
+      expect.arrayContaining(['>ref\nATCG', '>c1\nGCTA']),
+    );
+    const jobs = [...(queued as unknown as { jobs: Map<string, unknown> }).jobs.values()];
+    for (const content of ['>ref\nATCG', '>c1\nGCTA']) {
+      expect(JSON.stringify(jobs)).not.toContain(JSON.stringify(content).slice(1, -1));
+    }
+  });
+
+  it('removes the job dir and frees the slot when writing fails', async () => {
+    const queued = queueOnlyManager();
+    vi.mocked(io.writeFile).mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(queued.submit(validRequest)).rejects.toThrow('disk full');
+    const jobDir = vi.mocked(io.mkdir).mock.calls[0]![0];
+    expect(io.rm).toHaveBeenCalledWith(jobDir, { recursive: true, force: true });
+    expect(queued.isFull()).toBe(false);
+  });
+
+  it('reports isFull once running + queued reaches the limit', async () => {
+    const queued = queueOnlyManager();
+    expect(queued.isFull()).toBe(false);
+    await queued.submit(validRequest);
+    expect(queued.isFull()).toBe(true);
+    await expect(queued.submit(validRequest)).rejects.toBeInstanceOf(QueueFullError);
+  });
+
+  it('consumes a passed reservation instead of counting the job twice', async () => {
+    const queued = queueOnlyManager(2);
+    const reservation = queued.reserve()!;
+    await queued.submit(validRequest, reservation);
+
+    // one queued job out of two slots; a still-held reservation would make it full
+    expect(queued.isFull()).toBe(false);
+    reservation.release(); // already released by submit: must not free a second slot
+    expect(queued.reserve()).toBeDefined();
+    expect(queued.isFull()).toBe(true);
+  });
+
+  it('releases the reservation when writing fails', async () => {
+    const queued = queueOnlyManager();
+    vi.mocked(io.writeFile).mockRejectedValueOnce(new Error('disk full'));
+    const reservation = queued.reserve()!;
+
+    await expect(queued.submit(validRequest, reservation)).rejects.toThrow('disk full');
+    expect(queued.isFull()).toBe(false);
+  });
+
+  it('removes the job dir only after every write has settled', async () => {
+    const queued = queueOnlyManager();
+    let finishSlowWrite!: () => void;
+    vi.mocked(io.writeFile)
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishSlowWrite = resolve; }));
+
+    const submitted = queued.submit(validRequest);
+    await vi.waitFor(() => expect(finishSlowWrite).toBeDefined());
+    await Promise.resolve();
+    expect(io.rm).not.toHaveBeenCalled();
+
+    finishSlowWrite();
+    await expect(submitted).rejects.toThrow('disk full');
+    expect(io.rm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ScoringJobManager.submit — returns before the job ends', () => {
+  it('resolves with the job ID while the process is still running', async () => {
+    io.spawn.mockReturnValue(createMockProcess() as never);
+
+    const id = await manager.submit(validRequest);
+
+    expect(manager.getStatus(id)?.status).toBe('running');
   });
 });

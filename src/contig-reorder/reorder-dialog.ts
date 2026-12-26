@@ -3,6 +3,8 @@ import {
   getReorderStatus,
   getReorderResult,
   cancelReorder,
+  FILE_TOO_LARGE_MESSAGE,
+  MAX_SEQUENCE_MB,
 } from './api-client.ts';
 import type { ReorderSequenceFormat, ReorderResult } from './types.ts';
 
@@ -12,8 +14,8 @@ const DEFAULT_CONFIG = { baseUrl: '' } as const;
 /** Polling interval in milliseconds between status checks */
 const POLL_INTERVAL_MS = 2000;
 
-/** Maximum allowed file size for a single sequence (10 MB) */
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** Maximum allowed file size for a single sequence (mirrors the server cap) */
+const MAX_FILE_BYTES = MAX_SEQUENCE_MB * 1024 * 1024;
 
 /** Default maximum number of reordering iterations */
 const DEFAULT_MAX_ITERATIONS = 15;
@@ -270,11 +272,11 @@ export function createReorderDialog(
     hideInputError();
 
     if (refFile.size > MAX_FILE_BYTES) {
-      showInputError('Reference file is too large (max 10 MB).');
+      showInputError(`${FILE_TOO_LARGE_MESSAGE} (reference)`);
       return;
     }
     if (draftFile.size > MAX_FILE_BYTES) {
-      showInputError('Draft file is too large (max 10 MB).');
+      showInputError(`${FILE_TOO_LARGE_MESSAGE} (draft)`);
       return;
     }
 
@@ -309,9 +311,12 @@ export function createReorderDialog(
       });
       activeJobId = jobId;
       scheduleNextPoll(jobId);
-    } catch {
+    } catch (err) {
       showPhase('input');
-      showInputError('Failed to submit the reordering job. Check that the server is available.');
+      // Server answers (size, queue full, validation) carry a message; TypeError means fetch itself failed
+      showInputError(err instanceof Error && !(err instanceof TypeError)
+        ? err.message
+        : 'Failed to submit the reordering job. Check that the server is available.');
       startBtn.disabled = false;
     }
   }

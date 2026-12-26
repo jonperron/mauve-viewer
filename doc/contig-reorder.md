@@ -22,6 +22,8 @@ The goal is to arrange the draft contigs in the most likely order given the refe
 
 Exactly two files are required: one reference and one draft. Providing more than two files or omitting either is an error.
 
+Each file can be at most 10 MB. If a file is larger, the dialog shows an error and does not start the job.
+
 ## How to Run
 
 1. Load any alignment in the viewer (or open the viewer directly).
@@ -67,3 +69,11 @@ Each contig in the result belongs to one of three categories:
 | Conflicted | Contig aligns to multiple non-adjacent reference regions; manual inspection required |
 
 Unaligned contigs (no match to the reference) are appended at the end in their original input order.
+
+## Common Errors
+
+| Symptom | Typical Cause | What to Do |
+|---|---|---|
+| File too large: maximum 10 MB per sequence | The reference or draft file is larger than 10 MB | Use a smaller file |
+| Server is busy: too many queued jobs, try again later | The server's job queue is full | Wait for running jobs to finish, then click Start again |
+| Failed to submit the reordering job. Check that the server is available. | The server could not be reached | Check that the server is running, then try again |

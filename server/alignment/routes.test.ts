@@ -3,6 +3,10 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyWebSocket from '@fastify/websocket';
 import { registerAlignmentRoutes, registerAlignmentWebSocket } from './routes.js';
 import { JobManager } from './job-manager.js';
+import { buildApp } from '../app.js';
+import { tmpdir } from 'node:os';
+import { request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { QueueFullError } from '../job-limits.js';
 
 let app: FastifyInstance;
@@ -336,5 +340,189 @@ describe('GET /api/align/:jobId/progress (WebSocket)', () => {
     // Without a real WebSocket handshake, Fastify returns 404 or the handler runs
     // The key thing is that the route is registered and reachable
     expect(response.statusCode).toBeLessThan(500);
+  });
+});
+
+describe('POST /api/align — size limits', () => {
+  const MiB = 1024 * 1024;
+  const params = { algorithm: 'progressiveMauve', seedWeight: 'auto' };
+  const seq = (content: string) => ({ name: 's.fasta', content, format: 'fasta' });
+
+  it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('big-job');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: [seq('A'.repeat(2 * MiB)), seq('>b\nGCTA')], params },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a sequence over the 50 MB per-sequence cap', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: [seq('>a\nATCG'), seq('A'.repeat(50 * MiB + 1))], params },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'sequences[1]: content exceeds maximum allowed size' });
+  });
+
+  it('rejects sequences whose total content exceeds 128 MB', async () => {
+    const part = 'A'.repeat(43 * MiB);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: [seq(part), seq(part), seq(part)], params },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'sequences: total content exceeds maximum allowed size' });
+  });
+
+  it('accepts more than 8 sequences when the total is within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('many');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      payload: { sequences: Array.from({ length: 12 }, () => seq('>a\nATCG')), params },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('returns 413 when the body exceeds 128 MB + 10% + 1 MiB', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+  });
+
+  it('answers 429 before reading the body when the queue is full', async () => {
+    vi.spyOn(jobManager, 'isFull').mockReturnValue(true);
+    const submit = vi.spyOn(jobManager, 'submit');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/align',
+      // A declared length over the body limit would be a 413 if the body were read first
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the 1 MiB default limit on other routes of the app', async () => {
+    const built = buildApp({
+      logger: false,
+      staticRoot: tmpdir(),
+      alignment: { binaryDir: '/nonexistent', workDir: '/tmp/mauve-test-jobs', maxConcurrent: 1 },
+    });
+    built.post('/api/other', async () => ({ ok: true }));
+    await built.ready();
+
+    const response = await built.inject({
+      method: 'POST',
+      url: '/api/other',
+      payload: { data: 'A'.repeat(MiB) },
+    });
+    await built.close();
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+  });
+});
+
+describe('POST /api/align — slot reservation', () => {
+
+  async function waitFor(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 200 && !check(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(check()).toBe(true);
+  }
+
+  async function appWith(maxConcurrent: number, maxQueued: number) {
+    const manager = new JobManager({ binaryDir: '/nonexistent', workDir: '/tmp/mauve-test-jobs', maxConcurrent, maxQueued });
+    const server = Fastify({ logger: false });
+    registerAlignmentRoutes(server, manager);
+    await server.ready();
+    return { server, manager };
+  }
+
+  it('answers 429 to the 23rd request on 2 + 20 while 22 are still uploading, and releases on abort', async () => {
+    const { server, manager } = await appWith(2, 20);
+    await server.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = server.server.address() as AddressInfo;
+
+    const uploads = Array.from({ length: 22 }, () => {
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/align',
+        headers: { 'content-type': 'application/json', 'content-length': '100000' },
+      });
+      req.on('error', () => undefined);
+      req.write('{"sequences":');
+      return req;
+    });
+
+    try {
+      await waitFor(() => manager.isFull());
+
+      const response = await server.inject({ method: 'POST', url: '/api/align', payload: {} });
+      expect(response.statusCode).toBe(429);
+      expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
+
+      for (const req of uploads) req.destroy();
+      await waitFor(() => !manager.isFull() && manager.reserve() !== undefined);
+    } finally {
+      for (const req of uploads) req.destroy();
+      await server.close();
+    }
+  });
+
+  it('releases the reservation after a 400 validation error', async () => {
+    const { server, manager } = await appWith(0, 1);
+    const response = await server.inject({ method: 'POST', url: '/api/align', payload: { sequences: [] } });
+    await server.close();
+
+    expect(response.statusCode).toBe(400);
+    expect(manager.isFull()).toBe(false);
+  });
+
+  it('releases the reservation after a 413', async () => {
+    const { server, manager } = await appWith(0, 1);
+    const response = await server.inject({
+      method: 'POST',
+      url: '/api/align',
+      headers: { 'content-type': 'application/json', 'content-length': String(148_688_077 + 1) },
+      payload: '{}',
+    });
+    await server.close();
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+    expect(manager.isFull()).toBe(false);
+  });
+});
+
+describe('POST /api/align — job creation failure', () => {
+  it('answers 500 without exposing server paths', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new Error("ENOSPC: no space left on device, write '/tmp/jobs/x/seq'"));
+    const response = await app.inject({ method: 'POST', url: '/api/align', payload: { sequences: [{ name: 'a.fasta', content: '>a\nA', format: 'fasta' }, { name: 'b.fasta', content: '>b\nC', format: 'fasta' }], params: { algorithm: 'progressiveMauve', seedWeight: 'auto' } } });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: 'Failed to create job' });
   });
 });

@@ -60,6 +60,7 @@ import {
   createAlignmentDialog,
   createAlignmentProgress,
   submitAlignment,
+  cancelAlignment,
   getAlignmentResult,
 } from '../alignment/index.ts';
 import { createSummaryExportDialog } from './toolbar/options/summary-export-dialog.ts';
@@ -570,17 +571,16 @@ export function renderAlignment(
   const toolsMenuHandle = createToolsMenu(controlsBar, {
     onAlignGenomes: () => {
       activeDialogHandle?.destroy();
-      activeDialogHandle = createAlignmentDialog(container, [], async (result) => {
-        activeDialogHandle?.destroy();
-        activeDialogHandle = undefined;
+      activeDialogHandle = createAlignmentDialog(container, [], async (result, signal) => {
         const config = { baseUrl: '' } as const;
-        let jobId: string;
-        try {
-          const created = await submitAlignment(config, { sequences: result.sequences, params: result.params });
-          jobId = created.jobId;
-        } catch {
+        // A rejection keeps the dialog open and shows the message inline
+        const { jobId } = await submitAlignment(config, { sequences: result.sequences, params: result.params }, signal);
+        if (signal.aborted) {
+          // The user closed the dialog while the job was being created
+          void cancelAlignment(config, jobId).catch(() => undefined);
           return;
         }
+        activeDialogHandle?.destroy();
         activeDialogHandle = createAlignmentProgress(container, config, jobId, {
           onComplete: async (completedJobId) => {
             try {

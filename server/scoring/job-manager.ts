@@ -21,7 +21,10 @@ import { buildScoringCommand } from './command-builder.js';
 import {
   DEFAULT_JOB_TIMEOUT_MS,
   DEFAULT_MAX_QUEUED,
+  InFlightSubmissions,
   QueueFullError,
+  settleAll,
+  type Reservation,
   TIMEOUT_ERROR,
   killWithGrace,
 } from '../job-limits.js';
@@ -64,7 +67,10 @@ export interface ScoringJobManagerConfig {
 
 interface Job {
   readonly id: string;
-  readonly request: ScoringRequest;
+  readonly options: ScoringRequest['options'];
+  /** Sequence files written at submit; content is not kept in memory. */
+  readonly refPath: string;
+  readonly asmPath: string;
   readonly jobDir: string;
   status: ScoringJobStatus;
   error?: string;
@@ -87,8 +93,8 @@ export class ScoringJobManager {
   private readonly cleanupDelayMs: number;
   private readonly maxQueued: number;
   private readonly timeoutMs: number;
-  /** Submissions awaiting mkdir; counted so concurrent bursts cannot overshoot maxQueued. */
-  private pendingSubmits = 0;
+  /** Reserved slots not yet a queued or running job (uploads in progress, dir being written). */
+  private readonly inFlight = new InFlightSubmissions();
 
   constructor(config: ScoringJobManagerConfig) {
     this.config = config;
@@ -98,24 +104,55 @@ export class ScoringJobManager {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
   }
 
-  async submit(request: ScoringRequest): Promise<string> {
-    const occupied = this.runningCount + this.queue.length + this.pendingSubmits;
-    if (occupied >= this.config.maxConcurrent + this.maxQueued) {
+  /** True when no slot is free: running + queued + reserved has reached maxConcurrent + maxQueued. */
+  isFull(): boolean {
+    const occupied = this.runningCount + this.queue.length + this.inFlight.size;
+    return occupied >= this.config.maxConcurrent + this.maxQueued;
+  }
+
+  /** Reserves a slot for a submission whose body is still arriving; undefined when full. */
+  reserve(): Reservation | undefined {
+    return this.isFull() ? undefined : this.inFlight.acquire();
+  }
+
+  /**
+   * Creates a job. Pass the reservation taken by reserve() for this request, or
+   * none to reserve here; either way it is released once the job is queued or
+   * running, or when submit() fails.
+   */
+  async submit(request: ScoringRequest, reservation?: Reservation): Promise<string> {
+    const slot = reservation ?? this.reserve();
+    if (!slot) {
       throw new QueueFullError();
     }
+    try {
+      return await this.createJob(request);
+    } finally {
+      slot.release();
+    }
+  }
 
+  private async createJob(request: ScoringRequest): Promise<string> {
     const jobId = randomUUID();
     const jobDir = join(this.config.workDir, jobId);
-    this.pendingSubmits++;
+    const refPath = join(jobDir, `ref_${sanitizeFilename(request.reference.name)}`);
+    const asmPath = join(jobDir, `asm_${sanitizeFilename(request.assembly.name)}`);
     try {
       await this.io.mkdir(jobDir, { recursive: true });
-    } finally {
-      this.pendingSubmits--;
+      await settleAll([
+        this.io.writeFile(refPath, request.reference.content, 'utf-8'),
+        this.io.writeFile(asmPath, request.assembly.content, 'utf-8'),
+      ]);
+    } catch (err) {
+      await this.io.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
     }
 
     const job: Job = {
       id: jobId,
-      request,
+      options: request.options,
+      refPath,
+      asmPath,
       jobDir,
       status: 'queued',
       slotReleased: false,
@@ -123,7 +160,8 @@ export class ScoringJobManager {
     this.jobs.set(jobId, job);
 
     if (this.runningCount < this.config.maxConcurrent) {
-      await this.startJob(job);
+      // startJob resolves when the process exits; do not hold the request until then
+      void this.startJob(job);
     } else {
       this.queue.push(jobId);
     }
@@ -179,22 +217,13 @@ export class ScoringJobManager {
     job.status = 'running';
 
     try {
-      const refFilename = sanitizeFilename(job.request.reference.name);
-      const asmFilename = sanitizeFilename(job.request.assembly.name);
-      const refPath = join(job.jobDir, `ref_${refFilename}`);
-      const asmPath = join(job.jobDir, `asm_${asmFilename}`);
       const outputPath = join(job.jobDir, 'output.xmfa');
-
-      await Promise.all([
-        this.io.writeFile(refPath, job.request.reference.content, 'utf-8'),
-        this.io.writeFile(asmPath, job.request.assembly.content, 'utf-8'),
-      ]);
 
       const args = buildScoringCommand(
         this.config.binaryDir,
-        job.request.options,
+        job.options,
         outputPath,
-        [refPath, asmPath],
+        [job.refPath, job.asmPath],
       );
 
       const [cmd, ...cmdArgs] = args as [string, ...string[]];

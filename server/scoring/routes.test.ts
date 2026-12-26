@@ -250,3 +250,67 @@ describe('GET /api/score/:jobId/result', () => {
     expect(response.json()).toEqual(mockResult);
   });
 });
+
+describe('POST /api/score — size limits', () => {
+  const MiB = 1024 * 1024;
+
+  it('accepts a body above the 1 MiB default when sequences are within the cap', async () => {
+    vi.spyOn(jobManager, 'submit').mockResolvedValue('big-score');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      payload: { ...validBody, reference: { ...validBody.reference, content: 'A'.repeat(2 * MiB) } },
+    });
+
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a sequence over the 50 MB per-sequence cap', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      payload: { ...validBody, assembly: { ...validBody.assembly, content: 'A'.repeat(50 * MiB + 1) } },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'assembly: content exceeds maximum allowed size' });
+  });
+
+  it('returns 413 when the body exceeds 2 × 50 MB + 10% + 1 MiB', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      headers: { 'content-type': 'application/json', 'content-length': String(111 * MiB + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toMatchObject({ code: 'FST_ERR_CTP_BODY_TOO_LARGE', message: 'Request body is too large' });
+  });
+
+  it('answers 429 before reading the body when the queue is full', async () => {
+    vi.spyOn(jobManager, 'isFull').mockReturnValue(true);
+    const submit = vi.spyOn(jobManager, 'submit');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/score',
+      // A declared length over the body limit would be a 413 if the body were read first
+      headers: { 'content-type': 'application/json', 'content-length': String(111 * MiB + 1) },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(response.json()).toEqual({ error: 'Server is busy: too many queued jobs, try again later' });
+    expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/score — job creation failure', () => {
+  it('answers 500 without exposing server paths', async () => {
+    vi.spyOn(jobManager, 'submit').mockRejectedValue(new Error("ENOSPC: no space left on device, write '/tmp/jobs/x/seq'"));
+    const response = await app.inject({ method: 'POST', url: '/api/score', payload: validBody });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: 'Failed to create job' });
+  });
+});

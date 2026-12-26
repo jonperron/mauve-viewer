@@ -6,6 +6,23 @@ import type {
   AlignmentRequest,
 } from './types.ts';
 
+/** Per-sequence cap; mirrors MAX_SEQUENCE_BYTES in server/alignment/routes.ts — keep in sync. */
+export const MAX_SEQUENCE_MB = 50;
+
+/** Total cap over all sequences; mirrors MAX_TOTAL_BYTES in server/alignment/routes.ts — keep in sync. */
+export const MAX_TOTAL_MB = 128;
+
+export const FILE_TOO_LARGE_MESSAGE = `File too large: maximum ${MAX_SEQUENCE_MB} MB per sequence`;
+export const TOTAL_TOO_LARGE_MESSAGE = `Files too large: maximum ${MAX_TOTAL_MB} MB in total`;
+
+/** Maps a 413 or an over-cap 400 to a clear size message. */
+function submitErrorMessage(status: number, body: unknown, fallback: string): string {
+  const message = extractErrorMessage(body, fallback);
+  // The body limit is derived from the total cap, so a 413 means the total is too large
+  if (status === 413 || message.startsWith('sequences: total content')) return TOTAL_TOO_LARGE_MESSAGE;
+  return message.endsWith('content exceeds maximum allowed size') ? FILE_TOO_LARGE_MESSAGE : message;
+}
+
 function extractErrorMessage(body: unknown, fallback: string): string {
   if (typeof body === 'object' && body !== null && 'error' in body) {
     const err = (body as { readonly error: unknown }).error;
@@ -22,15 +39,17 @@ function extractErrorMessage(body: unknown, fallback: string): string {
 export async function submitAlignment(
   config: AlignmentClientConfig,
   request: AlignmentRequest,
+  signal?: AbortSignal,
 ): Promise<AlignmentJobCreated> {
   const response = await fetch(`${config.baseUrl}/api/align`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(body, `Alignment submission failed (${response.status})`));
+    throw new Error(submitErrorMessage(response.status, body, `Alignment submission failed (${response.status})`));
   }
   return response.json() as Promise<AlignmentJobCreated>;
 }
