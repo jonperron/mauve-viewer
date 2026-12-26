@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.6](https://github.com/jonperron/mauve-viewer/compare/0.6.5...0.6.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* **alignment:** validate types and ranges of POST /api/align input ([#120](https://github.com/jonperron/mauve-viewer/issues/120)) ([58efc2a](https://github.com/jonperron/mauve-viewer/commit/58efc2ae08c57d3091af70ad80edfe4943c1f700))
+* **docker:** run the container as the unprivileged node user ([#117](https://github.com/jonperron/mauve-viewer/issues/117)) ([dc0c7c1](https://github.com/jonperron/mauve-viewer/commit/dc0c7c133b3a4d49da0587c8e91ac643a30897e2))
+* **server:** bound job queue and runtime ([#121](https://github.com/jonperron/mauve-viewer/issues/121)) ([45188ec](https://github.com/jonperron/mauve-viewer/commit/45188eca1894751eb8eb5eafd007a4f9ad723b4a))
+* **server:** raise request body limits to fit real genomes ([#122](https://github.com/jonperron/mauve-viewer/issues/122)) ([d049613](https://github.com/jonperron/mauve-viewer/commit/d0496138c3f9d97bcca628dd53971424325fba8b))
+* **server:** send security headers on every response ([#119](https://github.com/jonperron/mauve-viewer/issues/119)) ([6c39f89](https://github.com/jonperron/mauve-viewer/commit/6c39f8934db4538ac5b140a237be0f59196a4c1b))
+
 ## [0.6.5](https://github.com/jonperron/mauve-viewer/compare/0.6.4...0.6.5) (2026-08-31)
 
 
